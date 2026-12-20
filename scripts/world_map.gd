@@ -6,7 +6,7 @@ var rng := RandomNumberGenerator.new()
 var hills: Array[Vector3] = []
 var trees: Array[Vector2] = []
 var markers: Dictionary = {}
-const ROAD_PAIRS = [["ard","holm"],["ard","vel"],["holm","thorn"],["vel","thorn"],["vel","mar"],["vel","reed"],["thorn","forge"],["reed","forge"],["mar","reed"]]
+const REALM = preload("res://scripts/realm.gd")
 
 func _ready() -> void:
 	font = ThemeDB.fallback_font
@@ -54,23 +54,49 @@ func _draw() -> void:
 	var river := PackedVector2Array([_p(Vector2(.57,.05)),_p(Vector2(.59,.22)),_p(Vector2(.55,.39)),_p(Vector2(.58,.51)),_p(Vector2(.48,.63)),_p(Vector2(.42,.77)),_p(Vector2(.32,.98))])
 	draw_polyline(river,Color("#345c66"),8.0,true)
 	draw_polyline(river,Color("#7fa6a1"),2.0,true)
-	for road in ROAD_PAIRS:
+	for road in REALM.ROADS:
 		draw_line(_p(Campaign.entry(road[0]).point),_p(Campaign.entry(road[1]).point),Color("#c1ab79"),2.0,true)
 	markers.clear()
 	for town in Campaign.TOWNS:
 		var pos := _p(town.point)
-		var c := Color(Campaign.FACTIONS[town.faction].color)
+		var c := Color(Campaign.FACTIONS[Campaign.town_owner(town.id)].color)
+		if Campaign.realm.threat_at(town.id) != "":
+			draw_arc(pos,25,0,TAU,32,Color("#ef8971"),3.0,true)
 		markers[town.id] = pos
 		_marker(pos,town.name,c,false,town.id)
 	for camp in Campaign.CAMPS:
 		var pos := _p(camp.point)
 		markers[camp.id] = pos
 		_marker(pos,"Разгромлен" if Campaign.defeated.has(camp.id) else "Лагерь",Color("#cf765c") if not Campaign.defeated.has(camp.id) else Color("#666c61"),true,camp.id)
+	# Unit locations interpolate along the same road network used by the daily simulation.
+	var index := 0
+	for faction in Campaign.FACTIONS:
+		var c := Color(Campaign.FACTIONS[faction].color).lightened(.18)
+		_draw_unit(Campaign.realm.armies[faction],c,true,index)
+		_draw_unit(Campaign.realm.caravans[faction],c,false,index)
+		index += 1
 	var current := _p(Campaign.point())
 	draw_arc(current,29,0,TAU,32,Color("#f8dda0"),3.0,true)
 	draw_string(font,current+Vector2(-11,-39),"ВЫ",HORIZONTAL_ALIGNMENT_LEFT,-1,16,Color("#fff2c2"))
 	draw_string(font,Vector2(18,30),"ЭЙРВАЛЬД  /  КАРТА ВЛАДЕНИЙ",HORIZONTAL_ALIGNMENT_LEFT,-1,18,Color("#e4d8b2"))
 
+func _draw_unit(unit: Dictionary, c: Color, army: bool, index: int) -> void:
+	if unit.at == "" or (army and unit.strength <= 0): return
+	var pos := _p(Campaign.entry(unit.at).point)
+	if unit.state == "march":
+		var target := _p(Campaign.entry(unit.target).point)
+		var duration: int = Campaign.realm.distance_days(unit.at,unit.target)
+		pos = pos.lerp(target,1.0-float(unit.eta)/float(duration))
+	elif unit.state == "siege":
+		pos = _p(Campaign.entry(unit.target).point)
+	# Offset markers so both the settlement and its visitors remain touch-selectable.
+	pos += Vector2(-32 + index*20,-21 if army else -39)
+	if army:
+		draw_colored_polygon(PackedVector2Array([pos+Vector2(0,-8),pos+Vector2(9,0),pos+Vector2(0,8),pos+Vector2(-9,0)]),c)
+		draw_arc(pos,10,0,TAU,12,Color("#282b29"),1.5,true)
+	else:
+		draw_rect(Rect2(pos-Vector2(6,6),Vector2(12,12)),c)
+		draw_rect(Rect2(pos-Vector2(6,6),Vector2(12,12)),Color("#282b29"),false,1.5)
 func _marker(pos: Vector2, title: String, c: Color, camp: bool, id: String) -> void:
 	if focused == id:
 		draw_circle(pos,24,Color(1,1,1,.2))

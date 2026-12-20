@@ -5,7 +5,7 @@ config_version=5
 config/name="PROJECT ZERO: Crown of Ash"
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.3", "GL Compatibility")
-config/version="0.2.0"
+config/version="0.3.0"
 
 [autoload]
 Campaign="*res://scripts/campaign.gd"

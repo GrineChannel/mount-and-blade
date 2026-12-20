@@ -22,6 +22,121 @@ func write_json(path: String, data: Dictionary) -> void:
 	file.store_string(JSON.stringify(data))
 	file.close()
 
+func realm_trial(c: Node) -> void:
+	c.reset()
+	check(c.town_owner("vel")=="vale" and c.realm.at_war("north","vale"),"initial realm and border war")
+	check(c.realm.pair("north","vale")==c.realm.pair("vale","north") and not c.realm.at_war("north","north"),"symmetric diplomacy")
+	var initial_cash: int = c.realm.settlements.vel.treasury
+	check(c.trade(true) and c.realm.settlements.vel.treasury==initial_cash+25,"player purchase funds town treasury")
+	c.realm.settlements.vel.treasury=0
+	check(not c.trade(false),"settlement cannot buy without funds")
+	c.reset()
+	var original_food: int = c.grain
+	check(c.donate_supply() and c.grain==original_food-10 and c.market.vel==40 and c.realm.standing.vale==5 and c.realm.settlements.vel.garrison==14,"supply donation supports garrison and standing")
+	check(not c.mediate("north"),"influence required to broker peace")
+	check(c.donate_supply() and c.realm.standing.vale==10 and c.mediate("north") and c.gold==160,"player mediation uses resources and influence")
+	check(not c.realm.at_war("north","vale") and c.realm.diplomacy["north:vale"].truce==13 and not c.mediate("north"),"bilateral truce and no repeat mediation")
+	c.advance_days(10)
+	check(not c.realm.at_war("north","vale"),"truce respected across days")
+	c.reset()
+	c.realm.standing.vale=-40
+	check(not c.recruit() and not c.trade(true) and not c.rest() and c.donate_supply() and c.services_available(),"standing affects services, donation restores access")
+	c.reset()
+	c.advance_days(1)
+	var cart: Dictionary = c.realm.caravans.vale
+	check(cart.state=="march" and cart.cargo==6 and c.market.vel<30,"caravan loads from actual market")
+	check(c.realm.armies.north.state=="march" and c.realm.armies.north.target=="vel","army chooses enemy road")
+	var departure: String = cart.at
+	var destination: String = cart.target
+	var travel_days: int = cart.eta
+	c.advance_days(travel_days-1)
+	check(cart.eta==1 and cart.state=="march","caravan follows daily road progress")
+	# Resolve just the last leg to isolate cargo and money movement from daily consumption.
+	c.market[destination]=20
+	var before_delivery: int = c.realm.settlements[destination].treasury
+	var events: Array[String] = []
+	c.realm._caravan_day("vale",c.market,c.FACTIONS,events)
+	check(cart.at==destination and cart.cargo==0 and c.market[destination]==26 and c.realm.settlements[destination].treasury==before_delivery-12 and c.market[departure]>=0,"caravan delivers cargo and transfers payment")
+	c.reset()
+	# Wait naturally in the threatened town, then intervene using the same encounter pipeline as camps.
+	for i in range(8):
+		if c.realm.threat_at("vel")!="": break
+		c.wait_day()
+	check(c.realm.threat_at("vel")=="north","NPC siege creates player defense opportunity")
+	var before: int = c.gold
+	var army_data: Dictionary = c.start_battle()
+	check(army_data.get("id")=="army_north" and army_data.get("enemies")==c.realm.armies.north.strength,"defense battle uses live army strength")
+	var frozen_day: int = c.day
+	c.advance_days(2)
+	check(c.day==frozen_day and not c.donate_supply() and not c.wait_day(),"realm frozen during combat")
+	check(c.finish_battle("army_north",true,outcomes(army_data,60),85) and c.gold>before and c.realm.threat_at("vel")=="" and c.realm.armies.north.strength==0,"defense victory removes threat and rewards player")
+	check(c.realm.standing.vale==12 and c.realm.standing.north==-15 and not c.defeated.has("army_north") and not c.finish_battle("army_north",true,outcomes(army_data),85),"army defense standing and idempotence")
+	c.reset()
+	c.realm.standing.vale=10
+	while c.realm.threat_at("vel")=="" and c.day<10: c.wait_day()
+	check(c.mediate("north") and c.realm.threat_at("vel")=="" and c.realm.armies.north.state=="idle","peace withdraws an active assault")
+	c.reset()
+	# A caravan caught on a now-hostile road loses its freight, with no sale or treasury credit.
+	c.realm.caravans.north = {"at":"ard","target":"vel","eta":1,"cargo":6,"state":"march"}
+	var shipment_stock: int = c.market.vel
+	var shipment_treasury: int = c.realm.settlements.ard.treasury
+	var raid_events: Array[String] = []
+	c.realm._caravan_day("north",c.market,c.FACTIONS,raid_events)
+	check(c.market.vel==shipment_stock and c.realm.settlements.ard.treasury==shipment_treasury and c.realm.caravans.north.cargo==0 and raid_events.size()==1,"hostile caravan arrival loses freight")
+	c.reset()
+	for i in range(8):
+		if c.realm.threat_at("vel")!="": break
+		c.wait_day()
+	var prior_owner: String = c.town_owner("vel")
+	check(c.save_to("user://crown_realm.json"),"save active war, armies and caravans")
+	var snapshot: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("user://crown_realm.json"))
+	c.wait_day()
+	check(c.town_owner("vel")=="north" and c.town_owner("vel")!=prior_owner and c.realm.settlements.vel.prosperity<60,"unopposed assault changes actual town ownership")
+	c.advance_days(7)
+	var expected: Dictionary = c.realm.serialize().duplicate(true)
+	var expected_market: Dictionary = c.market.duplicate()
+	c.reset()
+	check(c.load_from("user://crown_realm.json") and c.realm.threat_at("vel")=="north" and c.town_owner("vel")=="vale","restore siege and ownership")
+	c.advance_days(8)
+	check(c.realm.serialize()==expected and c.market==expected_market,"deterministic continuation after save")
+	var invalid: Dictionary = snapshot.duplicate(true)
+	invalid.realm.armies.north.target="not_a_town"
+	write_json("user://crown_smoke_bad.json",invalid)
+	var old_world: Dictionary = c.realm.serialize().duplicate(true)
+	check(not c.load_from("user://crown_smoke_bad.json") and c.realm.serialize()==old_world,"invalid army route rejected transactionally")
+	invalid = snapshot.duplicate(true)
+	invalid.realm.settlements.vel.owner="unknown"
+	write_json("user://crown_smoke_bad.json",invalid)
+	check(not c.load_from("user://crown_smoke_bad.json") and c.realm.serialize()==old_world,"invalid owner rejected transactionally")
+	var legacy: Dictionary = snapshot.duplicate(true)
+	legacy.version=2
+	legacy.erase("realm")
+	write_json("user://crown_smoke_legacy.json",legacy)
+	check(c.load_from("user://crown_smoke_legacy.json") and c.gold==int(legacy.gold) and c.day==int(legacy.day) and c.realm.standing.vale==0 and c.town_owner("vel")=="vale","v2 migration preserves player, seeds realm")
+	c.reset()
+	var saw_peace := false
+	var saw_new_war := false
+	var valid := true
+	for i in range(150):
+		c.wait_day()
+		if not c.realm.at_war("north","vale"): saw_peace=true
+		for key in c.realm.diplomacy:
+			if key!="north:vale" and c.realm.diplomacy[key].war: saw_new_war=true
+		var restore = c.REALM.new()
+		restore.reset(c.TOWNS,c.FACTIONS)
+		if not restore.deserialize(c.realm.serialize().duplicate(true),c.day):
+			valid = false
+			print("Invalid realm on day ",c.day)
+			break
+	check(valid,"all realm states valid over 150 days")
+	check(saw_peace and saw_new_war,"autonomous declarations and peace over 150 days")
+	var bounded := true
+	for id in c.market:
+		bounded = bounded and c.market[id]>=0 and c.market[id]<=60 and c.realm.settlements[id].treasury>=0 and c.realm.settlements[id].treasury<=400
+	check(bounded,"long economy remains bounded")
+	DirAccess.remove_absolute("user://crown_realm.json")
+	c.reset()
+
 func run() -> void:
 	check(ProjectSettings.get_setting("rendering/textures/vram_compression/import_etc2_astc",false), "Android texture import enabled")
 	var c: Node = root.get_node("Campaign")
@@ -38,7 +153,7 @@ func run() -> void:
 	check(c.take_contract("camp_a") and not c.take_contract("camp_a"),"contract accepted once")
 	check(not c.claim_contract("camp_a"),"no reward before victory")
 	check(c.buy_gear("steel") and c.gear_bonus("damage")==12 and not c.buy_gear("steel"),"equipment purchase applied once")
-	check(c.travel("camp_a") and c.day>1 and c.market.vel>30,"travel advances day and stocks")
+	check(c.travel("camp_a") and c.day>1 and c.market.vel!=30,"travel advances day and simulates stocks")
 	var data: Dictionary=c.start_battle()
 	check(data.id=="camp_a" and data.enemies==7 and data.roster.size()==6 and data.hero_damage==48,"battle payload includes roster and equipment")
 	check(c.start_battle().is_empty(),"duplicate battle rejected")
@@ -56,7 +171,7 @@ func run() -> void:
 	check(c.party.members[1].xp==20 and c.hero_xp==84,"soldier and hero experience")
 	check(c.save_to("user://crown_smoke.json"),"save")
 	c.reset()
-	check(c.load_from("user://crown_smoke.json") and c.gold==reward and c.troops==6 and c.party.ready_count()==5 and c.gear.has("steel") and c.contracts.camp_a=="active","version 2 save roundtrip")
+	check(c.load_from("user://crown_smoke.json") and c.gold==reward and c.troops==6 and c.party.ready_count()==5 and c.gear.has("steel") and c.contracts.camp_a=="active","version 3 save roundtrip")
 	check(c.save_to("user://crown_smoke.json"),"replace save")
 	var corrupt := FileAccess.open("user://crown_smoke_bad.json",FileAccess.WRITE)
 	corrupt.store_string("{invalid")
@@ -84,7 +199,7 @@ func run() -> void:
 	c.travel("camp_a")
 	data=c.start_battle()
 	check(c.finish_battle("camp_a",false,outcomes(data),1) and c.troops==4 and c.location=="vel" and c.hero_xp==0,"defeat loses fallen soldier, returns to town")
-	c.reset()
+	realm_trial(c)
 	var main: Control=load("res://main.tscn").instantiate()
 	main.autosave_path = "user://crown_smoke_autosave.json"
 	root.add_child(main)
@@ -98,6 +213,12 @@ func run() -> void:
 	main.page="tasks"
 	main.refresh()
 	check(main.heading.text=="Договоры" and main.actions.get_child_count()==6,"contracts menu implemented")
+	main.page="realm"
+	main.refresh()
+	check(main.heading.text=="Хроника Эйрвальда" and main.actions.get_child_count()>=19,"realm tab displays diplomacy and mobile units")
+	main.page="town"
+	main.refresh()
+	check(main.details.text.contains("Гарнизон") and main.details.text.contains("Казна"),"town panel displays dynamic economy")
 	c.party.members[0].role="spearman"
 	c.party.members[1].role="swordsman"
 	c.party.members[2].wounds=3
@@ -146,6 +267,43 @@ func run() -> void:
 	print("Combat trial frames=",frames," hero health=",active.hero.hp," allies=",c.troops," defeated=",c.defeated)
 	check(active.ended and c.defeated.has("camp_a") and c.pending=="","normal combat simulation can win")
 	await process_frame
+	# A live world threat is selectable through the campaign UI and resolves a full 3D battle.
+	c.reset()
+	c.gold=1500
+	c.grain=120
+	for i in range(25): c.party.add("swordsman")
+	c.buy_gear("steel")
+	c.buy_gear("mail")
+	main.show_campaign()
+	while c.realm.threat_at("vel")=="" and c.day<10: c.wait_day()
+	await process_frame
+	var defense_button: Button
+	for control in main.actions.get_children():
+		if control is Button and control.text.begins_with("Защитить поселение"):
+			defense_button=control
+			break
+	check(is_instance_valid(defense_button) and not defense_button.disabled and main.details.text.contains("У стен"),"threat visible and defense touch button enabled")
+	var enemies: int = c.realm.armies.north.strength
+	if is_instance_valid(defense_button):
+		defense_button.pressed.emit()
+		await process_frame
+		var field: Node=main.battle
+		check(is_instance_valid(field) and field.actors.size()==1+c.party.ready_count()+enemies and c.pending=="army_north","defense button opens actual battlefield")
+		field.set_physics_process(false)
+		frames=0
+		while not field.ended and frames<2400:
+			var target: Dictionary=field._nearest(field.hero,1)
+			if not target.is_empty():
+				var offset: Vector3=target.node.position-field.hero.node.position
+				field.direction=Vector2(offset.x,offset.z).normalized() if offset.length()>1.4 else Vector2.ZERO
+			field.guarding=true
+			field.attacking=true
+			field._physics_process(1.0/30.0)
+			frames+=1
+		print("Defense trial frames=",frames," hero health=",field.hero.hp," allies=",c.troops)
+		check(field.ended and c.pending=="" and c.realm.armies.north.strength==0 and c.realm.standing.vale==12,"live army defeated by normal battlefield AI and combat")
+		await process_frame
+		check(c.load_from(main.autosave_path) and c.realm.armies.north.strength==0 and c.realm.standing.vale==12,"defense battle autosave persists changed world")
 	main.queue_free()
 	await process_frame
 	for path in ["user://crown_smoke.json","user://crown_smoke_bad.json","user://crown_smoke_autosave.json","user://crown_smoke_legacy.json"]:

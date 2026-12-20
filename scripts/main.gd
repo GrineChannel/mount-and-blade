@@ -97,7 +97,7 @@ func show_menu() -> void:
 		if Campaign.load_from(): show_campaign()
 		else: message = "Сохранение недоступно."; show_menu(), not FileAccess.file_exists(Campaign.SAVE_PATH))
 	_label(column,message,18).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_label(column,"Версия 0.2.0  /  разработка",16).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_label(column,"Версия 0.3.0  /  разработка",16).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 
 func show_campaign() -> void:
 	_screen()
@@ -132,7 +132,7 @@ func show_campaign() -> void:
 	content.add_child(sidebar)
 	var tabs := HBoxContainer.new()
 	sidebar.add_child(tabs)
-	for pair in [["town","Место"],["party","Отряд"],["tasks","Задания"]]:
+	for pair in [["town","Место"],["party","Отряд"],["tasks","Задания"],["realm","Мир"]]:
 		var key: String = pair[0]
 		var tab := _button(tabs,pair[1],func(): page=key; refresh())
 		tab.size_flags_horizontal=Control.SIZE_EXPAND_FILL
@@ -152,7 +152,7 @@ func show_campaign() -> void:
 	_label(panel,"ЖУРНАЛ ОТРЯДА",17).modulate = Color("#cebb87")
 	journal = _label(panel,"",17)
 	journal.custom_minimum_size.y = 95
-	_label(layout,"Коснитесь поселения или лагеря, чтобы выбрать маршрут.",17).modulate=Color("#b0b9b3")
+	_label(layout,"Коснитесь поселения или лагеря. Ромб — армия, квадрат — караван.",17).modulate=Color("#b0b9b3")
 	refresh()
 
 func refresh() -> void:
@@ -174,20 +174,34 @@ func refresh() -> void:
 	if page == "tasks":
 		_tasks_page()
 		return
+	if page == "realm":
+		_realm_page()
+		return
 	heading.text = item.name
 	var current: bool = selected_id == Campaign.location
 	if item.has("grain"):
-		details.text = "%s · %s\nПровиант: %d / ед. · Запас %d\nРекруты: %d · Здоровье: %d" % [item.kind,Campaign.FACTIONS[item.faction].name,Campaign.price_at(selected_id),Campaign.market[selected_id],Campaign.recruit_stock.get(selected_id,0),Campaign.hp]
+		var t: Dictionary = Campaign.realm.settlements[selected_id]
+		details.text = "%s · %s\nПровиант: %d / ед. · Запас %d\nРекруты %d · Гарнизон %d\nБлагосостояние %d/100 · Казна %d\nОтношение к вам: %d" % [item.kind,Campaign.FACTIONS[t.owner].name,Campaign.price_at(selected_id),Campaign.market[selected_id],Campaign.recruit_stock.get(selected_id,0),t.garrison,t.prosperity,t.treasury,Campaign.realm.standing[t.owner]]
+		var threat: String = Campaign.realm.threat_at(selected_id)
+		if threat != "":
+			details.text += "\nУ стен: %s (%d бойцов)" % [Campaign.FACTIONS[threat].name,Campaign.realm.armies[threat].strength]
 	else:
 		details.text = "Лагерь противника · %d бойцов\n%s" % [item.strength,"Разгромлен" if Campaign.defeated.has(item.id) else "Отряд готов к столкновению"]
 	if not current:
 		_button(actions,"Отправиться • %d дн." % maxi(1,ceili(Campaign.point().distance_to(item.point)*7)),func(): Campaign.travel(selected_id))
 	elif item.has("grain"):
-		_button(actions,"Нанять бойца   −%d" % item.recruit,func(): Campaign.recruit(),Campaign.gold < item.recruit or Campaign.troops >= 40 or int(Campaign.recruit_stock.get(selected_id,0)) <= 0)
+		var allowed: bool = Campaign.services_available()
+		var threat: String = Campaign.realm.threat_at(selected_id)
+		if threat != "":
+			_button(actions,"Защитить поселение • %d врагов" % Campaign.realm.armies[threat].strength,start_battle)
+		if not allowed: _label(actions,"Местные торговцы и наставники отказываются обслуживать ваш отряд.",17)
+		_button(actions,"Нанять бойца   −%d" % item.recruit,func(): Campaign.recruit(),not allowed or Campaign.gold < item.recruit or Campaign.troops >= PARTY.MAX_SIZE or int(Campaign.recruit_stock.get(selected_id,0)) <= 0)
 		var price: int = Campaign.price_at(selected_id)
-		_button(actions,"Купить 5 провианта   −%d" % (price*5),func(): Campaign.trade(true),Campaign.gold < price*5 or Campaign.market[selected_id]<5)
-		_button(actions,"Продать 5 провианта   +%d" % (maxi(1,price-2)*5),func(): Campaign.trade(false),Campaign.grain<5 or Campaign.market[selected_id]>55)
-		_button(actions,"Отдохнуть   −12",func(): Campaign.rest(),Campaign.gold<12)
+		_button(actions,"Купить 5 провианта   −%d" % (price*5),func(): Campaign.trade(true),not allowed or Campaign.gold < price*5 or Campaign.market[selected_id]<5)
+		_button(actions,"Продать 5 провианта   +%d" % (maxi(1,price-2)*5),func(): Campaign.trade(false),not allowed or Campaign.grain<5 or Campaign.market[selected_id]>55 or Campaign.realm.settlements[selected_id].treasury<maxi(1,price-2)*5)
+		_button(actions,"Отдохнуть   −12",func(): Campaign.rest(),not allowed or Campaign.gold<12)
+		_button(actions,"Передать гарнизону 10 еды",func(): Campaign.donate_supply(),not Campaign.can_donate_supply())
+		_button(actions,"Ждать один день",func(): Campaign.wait_day())
 	else:
 		_button(actions,"Вступить в бой",start_battle,Campaign.defeated.has(item.id))
 
@@ -203,7 +217,7 @@ func _party_page() -> void:
 				total+=1
 				if member.wounds>0: wounded+=1
 		_label(actions,"%s: %d (ранены: %d)" % [PARTY.ROLES[role].name,total,wounded],18)
-	var training: bool = Campaign.is_town() and Campaign.party.can_train() and Campaign.gold>=PARTY.TRAIN_PRICE
+	var training: bool = Campaign.services_available() and Campaign.party.can_train() and Campaign.gold>=PARTY.TRAIN_PRICE
 	_button(actions,"Обучить мечника  −%d" % PARTY.TRAIN_PRICE,func(): Campaign.promote("swordsman"),not training)
 	_button(actions,"Обучить копейщика  −%d" % PARTY.TRAIN_PRICE,func(): Campaign.promote("spearman"),not training)
 	_label(actions,"Для повышения: 20 опыта и обучение в поселении.",16)
@@ -212,7 +226,7 @@ func _party_page() -> void:
 		var item: Dictionary = Campaign.GEAR[id]
 		var bought: bool = Campaign.gear.has(key)
 		var description := "%s  ·  %s" % [item.name, "урон +" + str(item.damage) if item.damage>0 else "броня +" + str(item.armor)]
-		_button(actions,description+(" · надето" if bought else "  −%d" % item.price),func(): Campaign.buy_gear(key),bought or not Campaign.is_town() or Campaign.gold<item.price)
+		_button(actions,description+(" · надето" if bought else "  −%d" % item.price),func(): Campaign.buy_gear(key),bought or not Campaign.services_available() or Campaign.gold<item.price)
 
 func _tasks_page() -> void:
 	heading.text = "Договоры"
@@ -232,6 +246,37 @@ func _tasks_page() -> void:
 		else:
 			if Campaign.defeated.has(id): _label(actions,"Лагерь уже разгромлен",16)
 			else: _button(actions,"Принять договор",func(): Campaign.take_contract(id),not here)
+
+func _realm_page() -> void:
+	heading.text = "Хроника Эйрвальда"
+	details.text = "Войска и караваны движутся по дорогам каждый игровой день. Пожертвования и защита поселений улучшают отношения."
+	var f: String = Campaign.town_owner(Campaign.location)
+	for id in Campaign.FACTIONS:
+		var name_text: String = Campaign.FACTIONS[id].name
+		var count := 0
+		for town in Campaign.TOWNS:
+			if Campaign.town_owner(town.id) == id: count += 1
+		var army: Dictionary = Campaign.realm.armies[id]
+		var caravan: Dictionary = Campaign.realm.caravans[id]
+		_label(actions,"%s · владений %d · отношение %d" % [name_text,count,Campaign.realm.standing[id]],20).modulate = Color(Campaign.FACTIONS[id].color).lightened(.28)
+		_label(actions,"Войско: %d · %s" % [army.strength,_unit_description(army)],17)
+		_label(actions,"Караван: %d еды · %s" % [caravan.cargo,_unit_description(caravan)],17)
+	_label(actions,"Дипломатия",23)
+	for key in Campaign.realm.diplomacy:
+		var ids: PackedStringArray = key.split(":")
+		var treaty: Dictionary = Campaign.realm.diplomacy[key]
+		var state := "Война" if treaty.war else ("Перемирие до дня %d" % treaty.truce if treaty.truce > Campaign.day else "Мир")
+		_label(actions,"%s / %s\n%s · отношения %d" % [Campaign.FACTIONS[ids[0]].name,Campaign.FACTIONS[ids[1]].name,state,treaty.relation],17)
+		if treaty.war and f in ids:
+			var other: String = ids[1] if f == ids[0] else ids[0]
+			_button(actions,"Посредничество   −%d" % Campaign.REALM.PEACE_COST,func(): Campaign.mediate(other),Campaign.gold<Campaign.REALM.PEACE_COST or Campaign.realm.standing[f]<10)
+			_label(actions,"Нужно отношение от +10.",16)
+
+func _unit_description(unit: Dictionary) -> String:
+	if unit.at == "": return "нет владений"
+	if unit.state == "siege": return "у стен " + Campaign.entry(unit.target).name
+	if unit.state == "march": return "%s → %s (%d дн.)" % [Campaign.entry(unit.at).name,Campaign.entry(unit.target).name,unit.eta]
+	return Campaign.entry(unit.at).name
 
 func start_battle() -> void:
 	var info: Dictionary = Campaign.start_battle()

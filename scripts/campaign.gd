@@ -2,7 +2,8 @@ extends Node
 ## Sole authority for campaign state. Simulation advances only on travel/rest.
 signal changed
 const SAVE_PATH = "user://crown_campaign.json"
-const VERSION = 2
+const VERSION = 3
+const REALM = preload("res://scripts/realm.gd")
 const PARTY = preload("res://scripts/party.gd")
 const GEAR = {
 	"steel": {"name":"Стальной клинок","price":95,"damage":12,"armor":0},
@@ -42,6 +43,7 @@ var troops: int:
 var hero_xp: int = 0
 var gear: Dictionary = {}
 var market: Dictionary = {}
+var realm = REALM.new()
 var contracts: Dictionary = {}
 var deployment: Array[Dictionary] = []
 var renown: int = 0
@@ -51,6 +53,8 @@ var defeated: Dictionary = {}
 var recruit_stock: Dictionary = {}
 var logbook: Array[String] = []
 var pending: String = ""
+var pending_army: String = ""
+var pending_strength: int = 0
 
 func _ready() -> void:
 	reset()
@@ -74,6 +78,9 @@ func reset() -> void:
 	for town in TOWNS:
 		recruit_stock[town.id] = 5
 		market[town.id] = 30
+	realm.reset(TOWNS,FACTIONS)
+	pending_army = ""
+	pending_strength = 0
 	logbook = ["Вы прибыли в Эйрвальд с небольшим отрядом."]
 	pending = ""
 	changed.emit()
@@ -88,10 +95,13 @@ func point() -> Vector2:
 	return entry(location).get("point", Vector2(0.43,0.46))
 
 func note(message: String) -> void:
+	_record(message)
+	changed.emit()
+
+func _record(message: String) -> void:
 	logbook.push_front(message)
 	if logbook.size() > 25:
 		logbook.resize(25)
-	changed.emit()
 
 func advance_days(count: int) -> void:
 	if pending != "": return
@@ -101,7 +111,7 @@ func advance_days(count: int) -> void:
 		if grain < required:
 			party.desert()
 			hp = maxi(1, hp - 5)
-			note("Не хватает провианта. Отряд ослаблен.")
+			_record("Не хватает провианта. Отряд ослаблен.")
 		grain = maxi(0, grain - required)
 		var wage: int = party.wage()
 		if gold >= wage:
@@ -109,13 +119,14 @@ func advance_days(count: int) -> void:
 		elif troops > 0:
 			gold = 0
 			party.desert()
-			note("Один боец покинул отряд без жалования.")
+			_record("Один боец покинул отряд без жалования.")
 		if grain > 0: party.heal_day()
-		for town in TOWNS:
-			market[town.id] = mini(60, int(market[town.id]) + 3)
+		for event in realm.tick(day,market,FACTIONS):
+			_record(event)
 		if day % 3 == 0:
 			for town in TOWNS:
-				recruit_stock[town.id] = mini(5, int(recruit_stock.get(town.id, 0)) + 2)
+				if realm.threat_at(town.id) == "" and market[town.id] >= 10:
+					recruit_stock[town.id] = mini(5, int(recruit_stock.get(town.id, 0)) + 2)
 	changed.emit()
 
 func travel(id: String) -> bool:
@@ -132,14 +143,52 @@ func travel(id: String) -> bool:
 func is_town() -> bool:
 	return entry(location).has("grain")
 
+func town_owner(id: String) -> String:
+	return realm.owner(id)
+
+func services_available() -> bool:
+	return is_town() and int(realm.standing.get(town_owner(location),0)) > -40
+
+func can_donate_supply() -> bool:
+	if pending != "" or not is_town() or grain < 10 or int(market[location]) > 50: return false
+	var t: Dictionary = realm.settlements[location]
+	return t.prosperity < 100 or t.garrison < REALM.MAX_GARRISON or realm.standing[t.owner] < 100
+
+func donate_supply() -> bool:
+	if not can_donate_supply(): return false
+	var t: Dictionary = realm.settlements[location]
+	grain -= 10
+	market[location] += 10
+	t.prosperity = mini(100,int(t.prosperity)+3)
+	t.garrison = mini(REALM.MAX_GARRISON,int(t.garrison)+2)
+	realm.adjust_standing(t.owner,5)
+	note("Провиант передан гарнизону: " + entry(location).name)
+	return true
+
+func mediate(other: String) -> bool:
+	if pending != "" or not is_town() or gold < REALM.PEACE_COST: return false
+	var f := town_owner(location)
+	if int(realm.standing[f]) < 10 or not realm.peace(f,other,day): return false
+	gold -= REALM.PEACE_COST
+	realm.adjust_standing(f,5)
+	realm.adjust_standing(other,5)
+	renown += 8
+	note("При вашем посредничестве заключён мир: %s и %s." % [FACTIONS[f].name,FACTIONS[other].name])
+	return true
+
+func _credit_town(amount: int) -> void:
+	var t: Dictionary = realm.settlements[location]
+	t.treasury = mini(400,int(t.treasury)+amount)
+
 func recruit() -> bool:
-	if pending != "" or not is_town() or troops >= PARTY.MAX_SIZE:
+	if pending != "" or not services_available() or troops >= PARTY.MAX_SIZE:
 		return false
 	var town := entry(location)
 	var stock: int = int(recruit_stock.get(location, 0))
 	if stock <= 0 or gold < town.recruit:
 		return false
 	gold -= int(town.recruit)
+	_credit_town(int(town.recruit))
 	party.add()
 	recruit_stock[location] = stock - 1
 	note("В отряд принят ополченец.")
@@ -151,18 +200,21 @@ func price_at(id: String) -> int:
 	return maxi(2, int(town.grain) + roundi((30 - int(market[id])) / 10.0))
 
 func trade(buy: bool) -> bool:
-	if pending != "" or not is_town(): return false
+	if pending != "" or not services_available(): return false
 	var price := price_at(location)
 	var stock: int = market[location]
 	if buy:
 		if stock < 5 or gold < price * 5: return false
 		gold -= price * 5
+		_credit_town(price * 5)
 		grain += 5
 		market[location] -= 5
 	else:
-		if grain < 5 or stock > 55: return false
+		var value := maxi(1,price-2)*5
+		if grain < 5 or stock > 55 or int(realm.settlements[location].treasury)<value: return false
 		grain -= 5
-		gold += maxi(1, price - 2) * 5
+		gold += value
+		realm.settlements[location].treasury -= value
 		market[location] += 5
 	changed.emit()
 	return true
@@ -176,17 +228,19 @@ func gear_bonus(stat: String) -> int:
 	return total
 
 func buy_gear(id: String) -> bool:
-	if pending != "" or not is_town() or not GEAR.has(id) or gear.has(id): return false
+	if pending != "" or not services_available() or not GEAR.has(id) or gear.has(id): return false
 	if gold < int(GEAR[id].price): return false
 	gold -= int(GEAR[id].price)
+	_credit_town(int(GEAR[id].price))
 	gear[id] = true
 	note("Снаряжение: " + GEAR[id].name)
 	return true
 
 func promote(role: String) -> bool:
-	if pending != "" or not is_town() or gold < PARTY.TRAIN_PRICE: return false
+	if pending != "" or not services_available() or gold < PARTY.TRAIN_PRICE: return false
 	if not party.train(role): return false
 	gold -= PARTY.TRAIN_PRICE
+	_credit_town(PARTY.TRAIN_PRICE)
 	note("Повышен боец: " + PARTY.ROLES[role].name)
 	return true
 
@@ -211,38 +265,63 @@ func claim_contract(id: String) -> bool:
 	note("Получена награда за договор.")
 	return true
 
+func wait_day() -> bool:
+	if pending != "": return false
+	advance_days(1)
+	return true
+
 func rest() -> bool:
-	if pending != "" or not is_town() or gold < 12:
+	if pending != "" or not services_available() or gold < 12:
 		return false
 	gold -= 12
+	_credit_town(12)
 	advance_days(1)
 	hp = mini(100, hp + 45)
 	note("Отряд отдохнул в поселении.")
 	return true
 
 func start_battle() -> Dictionary:
+	if pending != "": return {}
 	var camp := entry(location)
-	if not camp.has("strength") or defeated.has(location) or pending != "":
+	var f: String = realm.threat_at(location) if is_town() else ""
+	if f != "":
+		pending_army = f
+		pending_strength = int(realm.armies[f].strength)
+		pending = "army_" + f
+	elif camp.has("strength") and not defeated.has(location):
+		pending_army = ""
+		pending_strength = int(camp.strength)
+		pending = location
+	else:
 		return {}
-	pending = location
 	deployment = party.deploy()
-	return {"id":pending, "allies":deployment.size(), "roster":deployment.duplicate(true), "enemies":int(camp.strength), "hp":hp,
+	return {"id":pending, "allies":deployment.size(), "roster":deployment.duplicate(true), "enemies":pending_strength, "hp":hp,
 		"hero_damage":36 + 2 * (level() - 1) + gear_bonus("damage"), "hero_armor":gear_bonus("armor")}
 
 func finish_battle(id: String, won: bool, results: Array, health: int) -> bool:
 	if pending == "" or pending != id or not party.apply_result(deployment,results,won):
 		return false
-	var camp := entry(id)
+	var army := pending_army
+	var strength := pending_strength
 	pending = ""
+	pending_army = ""
+	pending_strength = 0
 	deployment = []
 	hp = clampi(health, 1, 100)
 	if won:
-		defeated[id] = true
-		gold += 35 + int(camp.strength) * 12
-		grain += int(camp.strength) * 2
-		renown += int(camp.strength) * 3
-		hero_xp = mini(100000, hero_xp + int(camp.strength) * 12)
-		note("Победа! Лагерь разгромлен, добыча получена.")
+		hero_xp = mini(100000, hero_xp + strength * 12)
+		if army != "":
+			realm.repel(army,location)
+			gold += 25 + strength * 5
+			grain += strength
+			renown += strength * 2
+			note("Победа! Вражеское войско отброшено, гарнизон спасён.")
+		else:
+			defeated[id] = true
+			gold += 35 + strength * 12
+			grain += strength * 2
+			renown += strength * 3
+			note("Победа! Лагерь разгромлен, добыча получена.")
 	else:
 		gold = maxi(0, gold - 50)
 		location = "vel"
@@ -254,7 +333,7 @@ func save_to(path: String = SAVE_PATH) -> bool:
 		return false
 	var data := {"version":VERSION, "day":day,"gold":gold,"grain":grain,"troops":troops,"renown":renown,
 		"hp":hp,"location":location,"defeated":defeated,"stock":recruit_stock,"log":logbook,
-		"party":party.serialize(),"hero_xp":hero_xp,"gear":gear,"market":market,"contracts":contracts}
+		"party":party.serialize(),"hero_xp":hero_xp,"gear":gear,"market":market,"contracts":contracts,"realm":realm.serialize()}
 	var file := FileAccess.open(path + ".tmp", FileAccess.WRITE)
 	if file == null:
 		return false
@@ -270,7 +349,7 @@ func load_from(path: String = SAVE_PATH) -> bool:
 	if parser.parse(FileAccess.get_file_as_string(path)) != OK:
 		return false
 	var raw: Variant = parser.data
-	if not raw is Dictionary or not [1.0,float(VERSION)].has(raw.get("version")):
+	if not raw is Dictionary or not [1.0,2.0,float(VERSION)].has(raw.get("version")):
 		return false
 	for key in ["day","gold","grain","troops","renown","hp"]:
 		if not (raw.get(key) is float or raw.get(key) is int):
@@ -285,7 +364,7 @@ func load_from(path: String = SAVE_PATH) -> bool:
 	var restored_market := {}
 	var restored_contracts := {}
 	var restored_xp := 0
-	if raw.version == VERSION:
+	if raw.version >= 2:
 		if not restored_party.deserialize(raw.get("party")): return false
 		if restored_party.members.size() != int(raw.troops): return false
 		if not (raw.get("hero_xp") is float or raw.get("hero_xp") is int): return false
@@ -301,9 +380,13 @@ func load_from(path: String = SAVE_PATH) -> bool:
 	else:
 		for i in range(clampi(int(raw.troops),0,PARTY.MAX_SIZE)): restored_party.add()
 	for town in TOWNS:
-		var supply: Variant = raw.market.get(town.id,30) if raw.version == VERSION else 30
+		var supply: Variant = raw.market.get(town.id,30) if raw.version >= 2 else 30
 		if not (supply is float or supply is int): return false
 		restored_market[town.id] = clampi(int(supply),0,60)
+	var restored_realm = REALM.new()
+	restored_realm.reset(TOWNS,FACTIONS)
+	if raw.version == VERSION and not restored_realm.deserialize(raw.get("realm"),maxi(1,int(raw.day))): return false
+	realm = restored_realm
 	party = restored_party
 	gear = restored_gear
 	market = restored_market
@@ -329,5 +412,7 @@ func load_from(path: String = SAVE_PATH) -> bool:
 		if line is String:
 			logbook.append(line)
 	pending = ""
+	pending_army = ""
+	pending_strength = 0
 	changed.emit()
 	return true
