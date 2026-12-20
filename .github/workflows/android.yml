@@ -2,15 +2,23 @@ name: Android validation and debug APK
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: android-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       GODOT_VERSION: "4.8"
       GODOT_STATUS: "stable"
@@ -20,20 +28,34 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Install Godot and matching export templates
+      - name: Cache engine and Android templates
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/bin/godot
+            ~/.local/share/godot/export_templates/${{ env.GODOT_VERSION }}.${{ env.GODOT_STATUS }}
+          key: crown-android-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.GODOT_VERSION }}-${{ env.GODOT_STATUS }}
+      - name: Install Godot and matching Android templates
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
         run: |
           set -euxo pipefail
           release="$GODOT_VERSION-$GODOT_STATUS"
           base="https://github.com/godotengine/godot/releases/download/$release"
+          destination="$HOME/.local/share/godot/export_templates/$GODOT_VERSION.$GODOT_STATUS"
+          mkdir -p "$destination" "$HOME/.local/bin"
+          curl -fL --retry 3 "$base/Godot_v${release}_export_templates.tpz" -o templates.tpz &
+          templates_pid=$!
           curl -fL --retry 3 "$base/Godot_v${release}_linux.x86_64.zip" -o godot.zip
           unzip -q godot.zip
-          chmod +x "Godot_v${release}_linux.x86_64"
-          sudo mv "Godot_v${release}_linux.x86_64" /usr/local/bin/godot
-          curl -fL --retry 3 "$base/Godot_v${release}_export_templates.tpz" -o templates.tpz
-          unzip -q templates.tpz
-          mkdir -p "$HOME/.local/share/godot/export_templates/$GODOT_VERSION.$GODOT_STATUS"
-          mv templates/* "$HOME/.local/share/godot/export_templates/$GODOT_VERSION.$GODOT_STATUS/"
-          rm -rf templates templates.tpz godot.zip
+          install -m 755 "Godot_v${release}_linux.x86_64" "$HOME/.local/bin/godot"
+          wait "$templates_pid"
+          unzip -jq templates.tpz templates/android_debug.apk templates/android_release.apk -d "$destination"
+      - name: Enable Godot
+        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Import and test
+        run: bash ci/check.sh
       - name: Prepare Android SDK and debug signing
         run: |
           set -euo pipefail
@@ -50,19 +72,22 @@ jobs:
           export/android/debug_keystore_user = "androiddebugkey"
           export/android/debug_keystore_pass = "android"
           SETTINGS
-      - name: Import and test
+      - name: Build and verify signed ARM64 debug APK
         run: |
           set -euo pipefail
-          godot --headless --editor --path . --import --quit 2>&1 | tee import.log
-          ! grep -E "SCRIPT ERROR|Parse Error|Failed to load script" import.log
-          godot --headless --path . --script res://tests/smoke.gd 2>&1 | tee test.log
-          ! grep -E "SCRIPT ERROR|FAIL:|Parse Error" test.log
-      - name: Build APK
-        run: |
-          godot --headless --path . --export-debug Android build/crown-of-ash-debug.apk
-          test -s build/crown-of-ash-debug.apk
+          apk=build/crown-of-ash-debug.apk
+          godot --headless --path . --export-debug Android "$apk"
+          test -s "$apk"
+          unzip -tq "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/entries"
+          grep -Eq '^lib/arm64-v8a/.*\.so$' "$RUNNER_TEMP/entries"
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          signer="$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          "$signer" verify --verbose "$apk"
+          sha256sum "$apk"
       - uses: actions/upload-artifact@v4
         with:
           name: crown-of-ash-debug
           path: build/crown-of-ash-debug.apk
           if-no-files-found: error
+          compression-level: 0

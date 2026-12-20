@@ -12,6 +12,7 @@ func _initialize() -> void:
 	call_deferred("run")
 
 func run() -> void:
+	check(ProjectSettings.get_setting("rendering/textures/vram_compression/import_etc2_astc",false), "Android texture import enabled")
 	var c: Node = root.get_node("Campaign")
 	c.reset()
 	check(c.gold==260 and c.troops==5,"new campaign")
