@@ -1,6 +1,7 @@
 extends Control
 const WORLD_MAP = preload("res://scripts/world_map.gd")
 const BATTLE = preload("res://scripts/battle.gd")
+const PARTY = preload("res://scripts/party.gd")
 var screen: Control
 var status: Label
 var heading: Label
@@ -8,6 +9,7 @@ var details: Label
 var actions: VBoxContainer
 var journal: Label
 var selected_id: String
+var page: String = "town"
 var map: Control
 var battle: Node3D
 var message: String = ""
@@ -95,11 +97,12 @@ func show_menu() -> void:
 		if Campaign.load_from(): show_campaign()
 		else: message = "Сохранение недоступно."; show_menu(), not FileAccess.file_exists(Campaign.SAVE_PATH))
 	_label(column,message,18).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_label(column,"Версия 0.1.0  /  разработка",16).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_label(column,"Версия 0.2.0  /  разработка",16).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 
 func show_campaign() -> void:
 	_screen()
 	selected_id = Campaign.location
+	page = "town"
 	var frame := MarginContainer.new()
 	screen.add_child(frame)
 	frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -123,19 +126,29 @@ func show_campaign() -> void:
 	map.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	map.focused = selected_id
 	content.add_child(map)
-	map.selected.connect(func(id: String): selected_id=id; refresh())
+	map.selected.connect(func(id: String): selected_id=id; page="town"; refresh())
+	var sidebar := VBoxContainer.new()
+	sidebar.custom_minimum_size.x = 380
+	content.add_child(sidebar)
+	var tabs := HBoxContainer.new()
+	sidebar.add_child(tabs)
+	for pair in [["town","Место"],["party","Отряд"],["tasks","Задания"]]:
+		var key: String = pair[0]
+		var tab := _button(tabs,pair[1],func(): page=key; refresh())
+		tab.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical=Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	sidebar.add_child(scroll)
 	var panel := VBoxContainer.new()
-	panel.custom_minimum_size.x = 360
+	panel.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	panel.add_theme_constant_override("separation",9)
-	content.add_child(panel)
+	scroll.add_child(panel)
 	heading = _label(panel,"",27)
 	details = _label(panel,"",19)
 	actions = VBoxContainer.new()
 	actions.add_theme_constant_override("separation",7)
 	panel.add_child(actions)
-	var spacer := Control.new()
-	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	panel.add_child(spacer)
 	_label(panel,"ЖУРНАЛ ОТРЯДА",17).modulate = Color("#cebb87")
 	journal = _label(panel,"",17)
 	journal.custom_minimum_size.y = 95
@@ -145,44 +158,95 @@ func show_campaign() -> void:
 func refresh() -> void:
 	if not is_instance_valid(status):
 		return
-	status.text = "День %d     Золото %d     Провиант %d     Отряд %d     Слава %d" % [Campaign.day,Campaign.gold,Campaign.grain,Campaign.troops,Campaign.renown]
+	status.text = "День %d  ·  Золото %d  ·  Еда %d  ·  Отряд %d/%d  ·  Слава %d" % [Campaign.day,Campaign.gold,Campaign.grain,Campaign.party.ready_count(),Campaign.troops,Campaign.renown]
 	var item: Dictionary = Campaign.entry(selected_id)
 	if item.is_empty():
+		return
+	for node in actions.get_children():
+		actions.remove_child(node)
+		node.queue_free()
+	journal.text = (message+"\n" if message != "" else "") + "\n".join(Campaign.logbook.slice(0,3))
+	if is_instance_valid(map):
+		map.queue_redraw()
+	if page == "party":
+		_party_page()
+		return
+	if page == "tasks":
+		_tasks_page()
 		return
 	heading.text = item.name
 	var current: bool = selected_id == Campaign.location
 	if item.has("grain"):
-		details.text = "%s · %s\nПровиант: %d / ед.\nРекруты: %d · Здоровье: %d" % [item.kind,Campaign.FACTIONS[item.faction].name,item.grain,Campaign.recruit_stock.get(selected_id,0),Campaign.hp]
+		details.text = "%s · %s\nПровиант: %d / ед. · Запас %d\nРекруты: %d · Здоровье: %d" % [item.kind,Campaign.FACTIONS[item.faction].name,Campaign.price_at(selected_id),Campaign.market[selected_id],Campaign.recruit_stock.get(selected_id,0),Campaign.hp]
 	else:
 		details.text = "Лагерь противника · %d бойцов\n%s" % [item.strength,"Разгромлен" if Campaign.defeated.has(item.id) else "Отряд готов к столкновению"]
-	for node in actions.get_children():
-		actions.remove_child(node)
-		node.queue_free()
 	if not current:
 		_button(actions,"Отправиться • %d дн." % maxi(1,ceili(Campaign.point().distance_to(item.point)*7)),func(): Campaign.travel(selected_id))
 	elif item.has("grain"):
 		_button(actions,"Нанять бойца   −%d" % item.recruit,func(): Campaign.recruit(),Campaign.gold < item.recruit or Campaign.troops >= 40 or int(Campaign.recruit_stock.get(selected_id,0)) <= 0)
-		_button(actions,"Купить 5 провианта   −%d" % (item.grain*5),func(): Campaign.trade(true),Campaign.gold < item.grain*5)
-		_button(actions,"Продать 5 провианта   +%d" % (maxi(1,item.grain-2)*5),func(): Campaign.trade(false),Campaign.grain<5)
+		var price: int = Campaign.price_at(selected_id)
+		_button(actions,"Купить 5 провианта   −%d" % (price*5),func(): Campaign.trade(true),Campaign.gold < price*5 or Campaign.market[selected_id]<5)
+		_button(actions,"Продать 5 провианта   +%d" % (maxi(1,price-2)*5),func(): Campaign.trade(false),Campaign.grain<5 or Campaign.market[selected_id]>55)
 		_button(actions,"Отдохнуть   −12",func(): Campaign.rest(),Campaign.gold<12)
 	else:
 		_button(actions,"Вступить в бой",start_battle,Campaign.defeated.has(item.id))
-	journal.text = (message+"\n" if message != "" else "") + "\n".join(Campaign.logbook.slice(0,3))
-	if is_instance_valid(map):
-		map.queue_redraw()
+
+func _party_page() -> void:
+	heading.text = "Ваш отряд"
+	details.text = "Уровень %d · Опыт %d · Здоровье %d\nГотовы %d из %d · Жалование %d/день" % [
+		Campaign.level(),Campaign.hero_xp,Campaign.hp,Campaign.party.ready_count(),Campaign.troops,Campaign.party.wage()]
+	for role in PARTY.ROLES:
+		var total := 0
+		var wounded := 0
+		for member in Campaign.party.members:
+			if member.role == role:
+				total+=1
+				if member.wounds>0: wounded+=1
+		_label(actions,"%s: %d (ранены: %d)" % [PARTY.ROLES[role].name,total,wounded],18)
+	var training: bool = Campaign.is_town() and Campaign.party.can_train() and Campaign.gold>=PARTY.TRAIN_PRICE
+	_button(actions,"Обучить мечника  −%d" % PARTY.TRAIN_PRICE,func(): Campaign.promote("swordsman"),not training)
+	_button(actions,"Обучить копейщика  −%d" % PARTY.TRAIN_PRICE,func(): Campaign.promote("spearman"),not training)
+	_label(actions,"Для повышения: 20 опыта и обучение в поселении.",16)
+	for id in Campaign.GEAR:
+		var key: String = id
+		var item: Dictionary = Campaign.GEAR[id]
+		var bought: bool = Campaign.gear.has(key)
+		var description := "%s  ·  %s" % [item.name, "урон +" + str(item.damage) if item.damage>0 else "броня +" + str(item.armor)]
+		_button(actions,description+(" · надето" if bought else "  −%d" % item.price),func(): Campaign.buy_gear(key),bought or not Campaign.is_town() or Campaign.gold<item.price)
+
+func _tasks_page() -> void:
+	heading.text = "Договоры"
+	details.text = "Возьмите договор в поселении, победите противника и вернитесь за наградой."
+	for contract in Campaign.CONTRACTS:
+		var id: String = contract.id
+		var state: String = Campaign.contracts.get(id,"new")
+		var title: String = Campaign.entry(id).name
+		var town: String = Campaign.entry(contract.town).name
+		_label(actions,"%s\n%s · Награда %d" % [title,town,contract.reward],18)
+		var here: bool = Campaign.location == contract.town
+		if state=="paid":
+			_label(actions,"Награда получена",16)
+		elif state=="active":
+			var completed: bool = Campaign.defeated.has(id)
+			_button(actions,"Получить награду" if completed else "Договор принят",func(): Campaign.claim_contract(id),not (completed and here))
+		else:
+			if Campaign.defeated.has(id): _label(actions,"Лагерь уже разгромлен",16)
+			else: _button(actions,"Принять договор",func(): Campaign.take_contract(id),not here)
 
 func start_battle() -> void:
 	var info: Dictionary = Campaign.start_battle()
 	if info.is_empty():
 		return
 	_screen()
+	# Canvas controls must not obscure the 3D viewport.
+	screen.hide()
 	battle = BATTLE.new()
 	battle.setup(info)
 	battle.finished.connect(_battle_result)
 	add_child(battle)
 
-func _battle_result(id: String, won: bool, survivors: int, health: int) -> void:
-	if not Campaign.finish_battle(id,won,survivors,health):
+func _battle_result(id: String, won: bool, results: Array, health: int) -> void:
+	if not Campaign.finish_battle(id,won,results,health):
 		return
 	battle.queue_free()
 	message = "Победа в сражении!" if won else "Отряд потерпел поражение."

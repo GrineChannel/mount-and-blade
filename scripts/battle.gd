@@ -1,6 +1,7 @@
 extends Node3D
 ## Small, original 3D battlefield. One authoritative result per encounter.
-signal finished(id: String, won: bool, survivors: int, health: int)
+signal finished(id: String, won: bool, results: Array, health: int)
+const PARTY = preload("res://scripts/party.gd")
 var config: Dictionary
 var actors: Array[Dictionary] = []
 var hero: Dictionary
@@ -26,16 +27,21 @@ var rng := RandomNumberGenerator.new()
 var mats: Dictionary = {}
 
 func setup(data: Dictionary) -> void:
-	config = data.duplicate()
+	config = data.duplicate(true)
 
 func _ready() -> void:
 	rng.seed = 78133
 	_environment()
 	hero = _soldier(Vector3(0,0,9),0,true,int(config.get("hp",100)))
-	for i in range(int(config.get("allies",0))):
-		_soldier(Vector3(-5.0+float(i%7)*1.6,0,12+float(i/7)*1.7),0,false)
+	var roster: Array = config.get("roster",[])
+	for i in range(roster.size()):
+		var member: Dictionary = roster[i]
+		var stats: Dictionary = PARTY.ROLES[member.role]
+		_soldier(Vector3(-5.0+float(i%7)*1.6,0,12+floorf(i/7.0)*1.7),0,false,int(stats.hp),member.role,int(member.id))
 	for i in range(int(config.get("enemies",0))):
-		_soldier(Vector3(-6.0+float(i%8)*1.7,0,-13-float(i/8)*1.8),1,false)
+		var role := "levy"
+		if i >= 7: role = "spearman" if i % 2 == 0 else "swordsman"
+		_soldier(Vector3(-6.0+float(i%8)*1.7,0,-13-floorf(i/8.0)*1.8),1,false,int(PARTY.ROLES[role].hp),role)
 	camera = Camera3D.new()
 	add_child(camera)
 	camera.position = hero.node.position+Vector3(0,11,15)
@@ -99,11 +105,13 @@ func _environment() -> void:
 			continue
 		_box(self,Vector3(rng.randf_range(.8,2.0),.6,1.4),p+Vector3(0,.3,0),Color("#8b8b7c"))
 
-func _soldier(p: Vector3, team: int, is_hero: bool, health: int = 65) -> Dictionary:
+func _soldier(p: Vector3, team: int, is_hero: bool, health: int = 65, role: String = "levy", member_id: int = -1) -> Dictionary:
 	var root := Node3D.new()
 	root.position = p
 	add_child(root)
 	var cloth := Color("#476e9a") if team == 0 else Color("#a75443")
+	if not is_hero and role == "spearman": cloth = cloth.lightened(.23)
+	elif not is_hero and role == "swordsman": cloth = cloth.darkened(.22)
 	if is_hero: cloth=Color("#b69c58")
 	var body := CapsuleMesh.new()
 	body.radius=.34
@@ -125,8 +133,18 @@ func _soldier(p: Vector3, team: int, is_hero: bool, health: int = 65) -> Diction
 		_box(root,Vector3(.23,.64,.26),Vector3(side*.19,.39,0),Color("#3a3b36"))
 	var blade := _box(root,Vector3(.10,.99,.10),Vector3(.54,.91,-.17),Color("#c8c9bd"))
 	blade.rotation_degrees.z=-19
-	_box(root,Vector3(.54,.65,.13),Vector3(-.48,1,-.28),Color("#715a42"))
-	var actor := {"node":root,"team":team,"hero":is_hero,"hp":health,"cooldown":rng.randf_range(.1,.45),"blade":blade,"swing":0.0}
+	if role == "spearman":
+		blade.scale.y=2.15
+		blade.position.y=1.35
+		blade.material_override=_material(Color("#947551"))
+		_box(blade,Vector3(.14,.16,.13),Vector3(0,.52,0),Color("#c8c9bd"))
+	else:
+		_box(root,Vector3(.54,.65,.13),Vector3(-.48,1,-.28),Color("#715a42"))
+	var stats: Dictionary = PARTY.ROLES[role]
+	var actor := {"node":root,"team":team,"hero":is_hero,"hp":health,"cooldown":rng.randf_range(.1,.45),"blade":blade,"swing":0.0,
+		"id":member_id,"role":role,"damage":int(config.get("hero_damage",36)) if is_hero else int(stats.damage),
+		"armor":int(config.get("hero_armor",0)) if is_hero else int(stats.armor),
+		"reach":2.05 if is_hero else float(stats.reach),"speed":float(stats.speed)}
 	actors.append(actor)
 	return actor
 
@@ -256,8 +274,9 @@ func _strike(actor: Dictionary, target: Dictionary, damage: int) -> void:
 	if actor.cooldown>0 or target.is_empty() or target.hp<=0:
 		return
 	var distance: float=actor.node.position.distance_to(target.node.position)
-	if distance>2.05:
+	if actor.hp<=0 or distance>float(actor.reach):
 		return
+	damage = maxi(1, damage - int(target.armor))
 	if target.hero and (guarding or Input.is_physical_key_pressed(KEY_SHIFT)):
 		damage=maxi(1,damage/4)
 	target.hp=maxi(0,int(target.hp)-damage)
@@ -278,7 +297,7 @@ func _physics_process(delta: float) -> void:
 		if not target.is_empty():
 			var d: Vector3=target.node.position-hero.node.position
 			if d.length()<2.1: hero.node.rotation.y=atan2(-d.x,-d.z)
-			_strike(hero,target,36)
+			_strike(hero,target,hero.damage)
 	for actor in actors:
 		if actor.hp<=0: continue
 		actor.cooldown=maxf(0,actor.cooldown-delta)
@@ -294,14 +313,14 @@ func _physics_process(delta: float) -> void:
 			var offset: Vector3=actor.node.position-other.node.position
 			if offset.length_squared()<1.25 and offset.length_squared()>.001:
 				separation+=offset.normalized()*.65
-		if actor.team==0 and order=="Держать строй" and v.length()>2.0:
+		if actor.team==0 and order=="Держать строй" and v.length()>float(actor.reach):
 			var follow: Vector3=hero.node.position-actor.node.position
 			_movement(actor,follow.normalized()+separation if follow.length()>3.8 else separation,delta,3.2)
-		elif v.length()>1.55:
-			_movement(actor,v.normalized()+separation,delta,3.3 if actor.team==0 else 3.0)
+		elif v.length()>float(actor.reach) - .18:
+			_movement(actor,v.normalized()+separation,delta,float(actor.speed) if actor.team==0 else float(actor.speed)*.91)
 		else:
 			actor.node.rotation.y=atan2(-v.x,-v.z)
-			_strike(actor,target,13 if actor.team==0 else 11)
+			_strike(actor,target,int(actor.damage) if actor.team==0 else maxi(1,int(actor.damage)-2))
 	var enemies: int=0
 	var allies: int=0
 	for actor in actors:
@@ -315,4 +334,7 @@ func _physics_process(delta: float) -> void:
 	camera.look_at(hero.node.position+Vector3(0,0,-4))
 	if hero.hp<=0 or enemies==0:
 		ended=true
-		finished.emit(config.id,hero.hp>0 and enemies==0,allies,maxi(1,hero.hp))
+		var results: Array[Dictionary] = []
+		for actor in actors:
+			if actor.team == 0 and not actor.hero: results.append({"id":actor.id,"hp":actor.hp})
+		finished.emit(config.id,hero.hp>0 and enemies==0,results,maxi(1,hero.hp))
