@@ -7,6 +7,8 @@ var tracks: Dictionary = {}
 var cues: Dictionary = {}
 var next_voice := 0
 var battle_mode := false
+var combat_paused := false
+var backgrounded := false
 
 func _ready() -> void:
 	music = AudioStreamPlayer.new()
@@ -28,14 +30,35 @@ func _volumes() -> void:
 
 func set_battle(active: bool) -> void:
 	battle_mode = active
+	if not active: set_combat_paused(false)
 	if DisplayServer.get_name()=="headless" or Preferences.values.music==0: return
 	if music.playing and tracks.get(active)==music.stream: return
 	if not tracks.has(active): tracks[active] = make_music(active)
 	music.stream = tracks[active]
 	music.play()
+	_apply_pause()
+
+func set_combat_paused(active: bool) -> void:
+	combat_paused=active
+	_apply_pause()
+
+func audio_suspended() -> bool:
+	return backgrounded or combat_paused
+
+func _apply_pause() -> void:
+	if is_instance_valid(music): music.stream_paused=audio_suspended()
+	for voice in effects: voice.stream_paused=audio_suspended()
+
+func _notification(what: int) -> void:
+	if what==NOTIFICATION_APPLICATION_PAUSED:
+		backgrounded=true
+		_apply_pause()
+	elif what==NOTIFICATION_APPLICATION_RESUMED:
+		backgrounded=false
+		_apply_pause()
 
 func cue(kind: String) -> void:
-	if DisplayServer.get_name()=="headless" or Preferences.values.effects==0: return
+	if DisplayServer.get_name()=="headless" or Preferences.values.effects==0 or backgrounded or combat_paused: return
 	if not cues.has(kind):
 		cues[kind] = make_cue(kind)
 	var voice: AudioStreamPlayer = effects[next_voice]

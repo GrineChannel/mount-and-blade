@@ -16,9 +16,11 @@ var map: Control
 var battle: Node3D
 var message: String = ""
 var autosave_path: String = Campaign.SAVE_PATH
+var back_action: Callable
 
 func _ready() -> void:
 	theme = _theme()
+	get_tree().quit_on_go_back=false
 	Campaign.changed.connect(refresh)
 	Campaign.checkpoint.connect(_on_checkpoint)
 	show_menu()
@@ -47,6 +49,7 @@ func _theme() -> Theme:
 	return t
 
 func _screen() -> void:
+	back_action=Callable()
 	status = null
 	heading = null
 	details = null
@@ -85,6 +88,7 @@ func _button(parent: Node, value: String, callback: Callable, disabled: bool = f
 func show_menu() -> void:
 	Soundscape.set_battle(false)
 	_screen()
+	back_action=_exit_request
 	var center := CenterContainer.new()
 	screen.add_child(center)
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -111,10 +115,11 @@ func show_menu() -> void:
 		_label(column,"Основное сохранение повреждено или не поддерживается.",17).modulate=Color("#e4a77d")
 	_button(column,"Настройки",func(): show_settings(show_menu))
 	_label(column,message,18).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_label(column,"Версия 0.9.0  /  разработка",16).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_label(column,"Версия 1.0.0-rc.1  /  тестовая сборка",16).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 
 func _confirm_screen(title: String, description: String, action: String, callback: Callable) -> void:
 	_screen()
+	back_action=show_menu
 	var center:=CenterContainer.new()
 	screen.add_child(center)
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -126,6 +131,9 @@ func _confirm_screen(title: String, description: String, action: String, callbac
 	_label(column,description,20)
 	_button(column,action,callback)
 	_button(column,"Отмена",show_menu)
+
+func _exit_request() -> void:
+	_confirm_screen("Выйти из игры?","Сохранённая кампания останется на устройстве.","Выйти",func(): get_tree().quit())
 
 func _new_campaign_request() -> void:
 	if FileAccess.file_exists(autosave_path) or FileAccess.file_exists(autosave_path+".bak"):
@@ -167,10 +175,19 @@ func _on_checkpoint() -> void:
 func _notification(what: int) -> void:
 	if what==NOTIFICATION_APPLICATION_PAUSED and is_instance_valid(status):
 		_on_checkpoint()
+	elif what==NOTIFICATION_WM_GO_BACK_REQUEST:
+		_handle_back()
+
+func _handle_back() -> void:
+	if Campaign.pending!="" and is_instance_valid(battle):
+		battle.set_battle_paused(true)
+	elif back_action.is_valid():
+		back_action.call()
 
 
 func show_settings(return_to: Callable) -> void:
 	_screen()
+	back_action=return_to
 	var center := CenterContainer.new()
 	screen.add_child(center)
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -226,6 +243,7 @@ func license_text() -> String:
 
 func show_licenses(return_to: Callable) -> void:
 	_screen()
+	back_action=return_to
 	var frame:=MarginContainer.new()
 	screen.add_child(frame)
 	frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -261,6 +279,7 @@ func _campaign_settings() -> void:
 
 func show_campaign() -> void:
 	_screen()
+	back_action=_leave_campaign
 	selected_id = Campaign.location
 	page = "town"
 	var frame := MarginContainer.new()

@@ -77,17 +77,12 @@ jobs:
           set -euo pipefail
           apk=build/crown-of-ash-debug.apk
           godot --headless --path . --export-debug Android "$apk"
-          test -s "$apk"
-          unzip -tq "$apk"
-          unzip -Z1 "$apk" > "$RUNNER_TEMP/entries"
-          grep -Eq '^lib/arm64-v8a/.*\.so$' "$RUNNER_TEMP/entries"
-          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
-          signer="$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -1)"
-          "$signer" verify --verbose "$apk"
-          sha256sum "$apk"
+          bash ci/verify_apk.sh "$apk" build/apk-validation.txt
       - uses: actions/upload-artifact@v4
         with:
           name: crown-of-ash-debug
-          path: build/crown-of-ash-debug.apk
+          path: |
+            build/crown-of-ash-debug.apk
+            build/apk-validation.txt
           if-no-files-found: error
           compression-level: 0

@@ -20,6 +20,15 @@ var order: String = "В атаку"
 var attacking: bool = false
 var guarding: bool = false
 var ended: bool = false
+var battle_paused := false
+var combat_ui: Control
+var pause_overlay: ColorRect
+var pause_button: Button
+var resume_button: Button
+var retreat_button: Button
+var confirm_retreat_button: Button
+var cancel_retreat_button: Button
+var pause_description: Label
 var direction := Vector2.ZERO
 var touch_move: int = -1
 var touch_guard: int = -1
@@ -252,6 +261,7 @@ func _make_hud() -> void:
 	hud = CanvasLayer.new()
 	add_child(hud)
 	var ui := Control.new()
+	combat_ui=ui
 	hud.add_child(ui)
 	ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	ui.mouse_filter=Control.MOUSE_FILTER_IGNORE
@@ -322,6 +332,88 @@ func _make_hud() -> void:
 	if is_instance_valid(mount_mesh):
 		mount_button=_hud_button(ui,"СПЕШИТЬСЯ",Vector2(-214,-250),Vector2(-24,-184))
 		mount_button.pressed.connect(_toggle_mount)
+	pause_button=Button.new()
+	pause_button.text="ПАУЗА"
+	ui.add_child(pause_button)
+	pause_button.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	pause_button.offset_left=-160
+	pause_button.offset_right=-24
+	pause_button.offset_top=18
+	pause_button.offset_bottom=76
+	pause_button.add_theme_font_size_override("font_size",22)
+	pause_button.focus_mode=Control.FOCUS_NONE
+	pause_button.pressed.connect(func(): set_battle_paused(true))
+	_make_pause_overlay()
+
+func _make_pause_overlay() -> void:
+	pause_overlay=ColorRect.new()
+	pause_overlay.color=Color(0.055,0.085,0.10,.94)
+	hud.add_child(pause_overlay)
+	pause_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var center:=CenterContainer.new()
+	pause_overlay.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var column:=VBoxContainer.new()
+	column.custom_minimum_size.x=530
+	column.add_theme_constant_override("separation",16)
+	center.add_child(column)
+	var title:=Label.new()
+	title.text="СРАЖЕНИЕ ПРИОСТАНОВЛЕНО"
+	title.add_theme_font_size_override("font_size",30)
+	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	column.add_child(title)
+	pause_description=Label.new()
+	pause_description.text="Время боя остановлено."
+	pause_description.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	pause_description.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	pause_description.add_theme_font_size_override("font_size",20)
+	column.add_child(pause_description)
+	resume_button=_pause_action(column,"Продолжить бой",func(): set_battle_paused(false))
+	retreat_button=_pause_action(column,"Отступить",func(): _retreat_prompt(true))
+	confirm_retreat_button=_pause_action(column,"Подтвердить отступление",_confirm_retreat)
+	cancel_retreat_button=_pause_action(column,"Остаться в бою",func(): _retreat_prompt(false))
+	_retreat_prompt(false)
+	pause_overlay.hide()
+
+func _pause_action(parent: Control, title: String, callback: Callable) -> Button:
+	var btn:=Button.new()
+	btn.text=title
+	btn.custom_minimum_size.y=58
+	btn.add_theme_font_size_override("font_size",24)
+	parent.add_child(btn)
+	btn.pressed.connect(callback)
+	return btn
+
+func _retreat_prompt(confirm: bool) -> void:
+	pause_description.text="Отступление считается поражением: потеря до 50 золота и павших бойцов. Выжившие вернутся в кампанию." if confirm else "Время боя остановлено."
+	resume_button.visible=not confirm
+	retreat_button.visible=not confirm
+	confirm_retreat_button.visible=confirm
+	cancel_retreat_button.visible=confirm
+
+func _clear_held_controls() -> void:
+	touch_move=-1
+	touch_guard=-1
+	touch_dirs.clear()
+	direction=Vector2.ZERO
+	attacking=false
+	guarding=false
+	charging=false
+	if is_instance_valid(move_knob): move_knob.position=move_panel.size*.5-move_knob.size*.5
+
+func set_battle_paused(active: bool) -> void:
+	if ended or not is_instance_valid(pause_overlay): return
+	_clear_held_controls()
+	battle_paused=active
+	combat_ui.visible=not active
+	pause_overlay.visible=active
+	_retreat_prompt(false)
+	Soundscape.set_combat_paused(active)
+
+func _confirm_retreat() -> void:
+	if ended or not battle_paused or not confirm_retreat_button.visible: return
+	_complete_battle(false)
+
 
 func _hud_button(parent: Control, title: String, start: Vector2, end: Vector2) -> Button:
 	var btn := Button.new()
@@ -391,6 +483,12 @@ func _formation_goal(actor: Dictionary) -> Vector3:
 func _input(event: InputEvent) -> void:
 	if ended or not is_instance_valid(move_panel):
 		return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_ESCAPE:
+		set_battle_paused(not battle_paused)
+		get_viewport().set_input_as_handled()
+		return
+	# Modal controls receive regular GUI input while combat actions are blocked.
+	if battle_paused: return
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
 			KEY_F: _toggle_order()
@@ -399,7 +497,9 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
 		var pos: Vector2=event.position
 		if event.pressed:
-			if move_panel.get_global_rect().has_point(pos) and touch_move == -1:
+			if pause_button.get_global_rect().has_point(pos):
+				set_battle_paused(true)
+			elif move_panel.get_global_rect().has_point(pos) and touch_move == -1:
 				touch_move=event.index
 				touch_origin=move_panel.get_global_rect().get_center()
 				direction=(pos-touch_origin).limit_length(55)/55
@@ -433,13 +533,12 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 func _notification(what: int) -> void:
-	if what==NOTIFICATION_APPLICATION_FOCUS_OUT:
-		touch_move=-1
-		touch_guard=-1
-		touch_dirs.clear()
-		direction=Vector2.ZERO
-		attacking=false
-		guarding=false
+	if what in [NOTIFICATION_APPLICATION_FOCUS_OUT,NOTIFICATION_APPLICATION_PAUSED]:
+		_clear_held_controls()
+		set_battle_paused(true)
+
+func _exit_tree() -> void:
+	if battle_paused and is_instance_valid(Soundscape): Soundscape.set_combat_paused(false)
 
 func _nearest(actor: Dictionary, team: int) -> Dictionary:
 	var nearest: Dictionary={}
@@ -582,7 +681,7 @@ func _pose(actor: Dictionary, delta: float, block: bool) -> void:
 			leg.rotation.x=lerpf(leg.rotation.x,gait*(-1 if index in [0,3] else 1),minf(1,delta*15))
 
 func _physics_process(delta: float) -> void:
-	if ended or hero.is_empty():
+	if ended or battle_paused or hero.is_empty():
 		return
 	physics_tick+=1
 	var keys := Vector2(float(Input.is_physical_key_pressed(KEY_D))-float(Input.is_physical_key_pressed(KEY_A)),float(Input.is_physical_key_pressed(KEY_S))-float(Input.is_physical_key_pressed(KEY_W)))
@@ -645,8 +744,14 @@ func _physics_process(delta: float) -> void:
 	camera.position=camera.position.lerp(desired,minf(1,delta*6))
 	camera.look_at(hero.node.position+Vector3(0,0,-4))
 	if hero.hp<=0 or enemies==0:
-		ended=true
-		var results: Array[Dictionary] = []
-		for actor in actors:
-			if actor.team == 0 and not actor.hero: results.append({"id":actor.id,"hp":actor.hp})
-		finished.emit(config.id,hero.hp>0 and enemies==0,results,maxi(1,hero.hp))
+		_complete_battle(hero.hp>0 and enemies==0)
+
+func _complete_battle(won: bool) -> void:
+	if ended: return
+	ended=true
+	_clear_held_controls()
+	Soundscape.set_combat_paused(false)
+	var results: Array[Dictionary] = []
+	for actor in actors:
+		if actor.team==0 and not actor.hero: results.append({"id":actor.id,"hp":actor.hp})
+	finished.emit(config.id,won,results,maxi(1,hero.hp))

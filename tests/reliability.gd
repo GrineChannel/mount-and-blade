@@ -183,6 +183,98 @@ func ui_trials(c: Node)->void:
 	await process_frame
 	clear_files(PATH)
 
+func lifecycle_trials(c: Node)->void:
+	c.reset()
+	clear_files(PATH)
+	var sound:Node=root.get_node("Soundscape")
+	var main:Control=load("res://main.tscn").instantiate()
+	main.autosave_path=PATH
+	root.add_child(main)
+	await process_frame
+	main.show_campaign()
+	c.buy_gear("bow")
+	c.travel("camp_a")
+	main.start_battle()
+	await process_frame
+	var field:Node=main.battle
+	check(is_instance_valid(field) and c.pending=="camp_a","field battle entered with pre-encounter checkpoint")
+	field.set_physics_process(false)
+	var attack_target:Dictionary=field._nearest(field.hero,1)
+	attack_target.node.position=field.hero.node.position+Vector3(0,0,-8)
+	field.hero.cooldown=0.0
+	check(field._shoot(field.hero,attack_target),"live arrow in flight before pause")
+	var tick:int=field.physics_tick
+	var hero_position:Vector3=field.hero.node.position
+	var cooldown:float=field.hero.cooldown
+	var health:int=field.hero.hp
+	var arrow_elapsed:float=field.projectiles[0].elapsed
+	field.direction=Vector2(1,0)
+	field.attacking=true
+	field.guarding=true
+	field.touch_move=3
+	var touch:=InputEventScreenTouch.new()
+	touch.index=4
+	touch.pressed=true
+	touch.position=field.pause_button.get_global_rect().get_center()
+	field._input(touch)
+	check(field.battle_paused and field.pause_overlay.visible and not field.combat_ui.visible and field.direction==Vector2.ZERO and not field.attacking and not field.guarding and field.touch_move==-1,"pause touch cancels held input and shows modal")
+	for i in range(60): field._physics_process(1.0/60)
+	check(field.physics_tick==tick and field.hero.node.position==hero_position and field.hero.hp==health and field.hero.cooldown==cooldown and field.projectiles[0].elapsed==arrow_elapsed,"paused battle freezes movement, health, cooldowns and projectiles")
+	check(sound.combat_paused and sound.audio_suspended(),"combat audio suppression state enabled")
+	check(field.resume_button.size.y>=58 and field.resume_button.get_global_rect().end.y<=720,"pause controls fit landscape viewport")
+	field.resume_button.pressed.emit()
+	check(not field.battle_paused and not field.pause_overlay.visible and not sound.combat_paused,"explicit resume restores combat controls and audio")
+	field._physics_process(1.0/60)
+	check(field.physics_tick==tick+1 and field.projectiles[0].elapsed>arrow_elapsed,"resumed simulation advances projectile")
+	field.direction=Vector2(0,1)
+	field._notification(Node.NOTIFICATION_APPLICATION_PAUSED)
+	sound._notification(Node.NOTIFICATION_APPLICATION_PAUSED)
+	check(field.battle_paused and field.direction==Vector2.ZERO and sound.backgrounded,"application pause freezes battle and suspends audio")
+	sound._notification(Node.NOTIFICATION_APPLICATION_RESUMED)
+	check(field.battle_paused and sound.audio_suspended() and not sound.backgrounded,"application resume waits for explicit player resume")
+	field.resume_button.pressed.emit()
+	main._handle_back()
+	check(field.battle_paused and c.pending=="camp_a","Android Back opens battle pause without closing game")
+	field.retreat_button.pressed.emit()
+	check(field.confirm_retreat_button.visible and not field.resume_button.visible and c.pending!="","retreat requires explicit confirmation")
+	field.cancel_retreat_button.pressed.emit()
+	check(field.battle_paused and field.resume_button.visible and not field.confirm_retreat_button.visible,"cancelling retreat returns to pause")
+	var money:int=c.gold
+	var survivor_count:int=c.troops
+	field.actors[1].hp=0
+	field.retreat_button.pressed.emit()
+	field.confirm_retreat_button.pressed.emit()
+	await process_frame
+	check(c.pending=="" and c.gold==maxi(0,money-50) and c.troops==survivor_count-1 and not c.defeated.has("camp_a") and c.location=="vel","confirmed retreat resolves defeat once, with actual fallen roster and no rewards")
+	check(c.load_from(PATH) and c.gold==maxi(0,money-50) and c.troops==survivor_count-1 and c.location=="vel","retreat result persisted")
+	main._campaign_settings()
+	await process_frame
+	main._handle_back()
+	await process_frame
+	check(is_instance_valid(main.status),"Android Back returns from settings to campaign")
+	main._handle_back()
+	await process_frame
+	check(not is_instance_valid(main.status) and is_instance_valid(_button(main.screen,"Продолжить")),"Android Back saves and returns campaign to menu")
+	main._handle_back()
+	await process_frame
+	check(is_instance_valid(_button(main.screen,"Выйти")) and is_instance_valid(_button(main.screen,"Отмена")),"Android Back at menu presents exit confirmation")
+	main.queue_free()
+	await process_frame
+	clear_files(PATH)
+
+	# Siege subclasses share the frozen combat path and cannot break a gate while paused.
+	var scene:Node=load("res://siege.tscn").instantiate()
+	scene.setup({"id":"pause_siege","mode":"siege","town":"Веллин","gate_hp":85,"roster":[],"enemies":3,"hp":100})
+	root.add_child(scene)
+	scene.set_physics_process(false)
+	scene.hero.node.position=Vector3(0,0,-3.9)
+	scene.hero.cooldown=0.0
+	scene.set_battle_paused(true)
+	scene.attacking=true
+	for i in range(50): scene._physics_process(1.0/60)
+	check(scene.gate_hp==85 and scene.physics_tick==0,"paused siege stops gate damage and simulation")
+	scene.free()
+
 func soak(c: Node)->void:
 	c.reset()
 	var rng:=RandomNumberGenerator.new()
@@ -235,6 +327,7 @@ func run()->void:
 	save_trials(c)
 	economy_trials(c)
 	await ui_trials(c)
+	await lifecycle_trials(c)
 	soak(c)
 	print("Reliability checks: ",checks,"; failures: ",failures)
 	print("Reliability tests: ",failures," failures")

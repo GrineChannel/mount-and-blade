@@ -158,5 +158,5 @@ func _special_ai(actor: Dictionary, delta: float) -> bool:
 
 func _physics_process(delta: float) -> void:
 	super._physics_process(delta)
-	if not ended and is_instance_valid(orders):
+	if not ended and not battle_paused and is_instance_valid(orders):
 		orders.text = "%s  ·  %s  ·  %s  ·  %s" % [config.get("town","Осада"),"Ворота %d/%d — разрушьте их мечом!" % [gate_hp,gate_max] if not breached else "Пролом открыт",order, "Лук: %d" % hero.arrows if hero_bow else "Меч"]
