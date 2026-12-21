@@ -34,7 +34,9 @@ grep -Fq "name='com.projectzero.crownofash'" <<< "$package_line"
 grep -Fq "versionCode='$code'" <<< "$package_line"
 grep -Fq "versionName='$version'" <<< "$package_line"
 cat "$scratch/permissions"
-grep -q '^launchable-activity:' "$scratch/badging"
+# Godot's launcher is an activity-alias; aapt badging can omit it.
+# Verify the actual manifest hierarchy rather than accepting a missing entry.
+python3 ci/verify_launcher.py "$scratch/manifest" | tee "$scratch/launcher"
 if grep -Fq 'android.permission.INTERNET' "$scratch/permissions" || grep -Fq 'android.permission.INTERNET' "$scratch/manifest"; then
   echo "APK unexpectedly requests network access" >&2
   exit 1
@@ -49,6 +51,7 @@ fi
   sha256sum "$apk"
   printf '\nAndroid package details:\n'
   grep -E '^package:|^sdkVersion:|^targetSdkVersion:|^launchable-activity:|^native-code:' "$scratch/badging"
+  cat "$scratch/launcher"
   printf '\nManifest orientation:\n'
   grep 'screenOrientation' "$scratch/manifest" || true
   printf '\nPermissions:\n'
