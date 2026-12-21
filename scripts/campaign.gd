@@ -1,8 +1,15 @@
 extends Node
 ## Sole authority for campaign state. Simulation advances only on travel/rest.
 signal changed
+# Emitted only after the full successful player action, never midway through travel/rest.
+signal checkpoint
 const SAVE_PATH = "user://crown_campaign.json"
-const VERSION = 6
+const VERSION = 7
+const STORE = preload("res://scripts/save_store.gd")
+const MAX_COUNTER = 1000000000
+const JOB_PAY = 14
+const JOB_FOOD = 3
+const JOB_HEAL = 25
 # Each lesson is recorded only by a successful campaign action, in any order.
 const GUIDE_STEPS = [
 	{"bit":1,"title":"Пополнить отряд","hint":"В поселении откройте «Место» и наймите бойца."},
@@ -47,6 +54,7 @@ const CAMPS = [
 	{"id":"camp_b", "name":"Пепельные вольники", "point":Vector2(0.72,0.23), "strength":12},
 	{"id":"camp_c", "name":"Налётчики Старого тракта", "point":Vector2(0.66,0.58), "strength":18}
 ]
+var work_days: int = 0
 var guide_mask: int = 0
 var day: int = 1
 var gold: int = 260
@@ -76,6 +84,7 @@ func _ready() -> void:
 	reset()
 
 func reset() -> void:
+	work_days = 0
 	guide_mask = 0
 	day = 1
 	gold = 260
@@ -127,17 +136,20 @@ func point() -> Vector2:
 func note(message: String) -> void:
 	_record(message)
 	changed.emit()
+	checkpoint.emit()
 
 func _record(message: String) -> void:
 	logbook.push_front(message)
 	if logbook.size() > 25:
 		logbook.resize(25)
 
+func daily_food() -> int: return maxi(1,ceili((troops+1)/4.0))
+
 func advance_days(count: int) -> void:
 	if pending != "": return
 	for i in range(count):
 		day += 1
-		var required: int = maxi(1, ceili((troops + 1) / 4.0))
+		var required: int = daily_food()
 		if grain < required:
 			party.desert()
 			hp = maxi(1, hp - 5)
@@ -165,13 +177,17 @@ func advance_days(count: int) -> void:
 					recruit_stock[town.id] = mini(5, int(recruit_stock.get(town.id, 0)) + 2)
 	changed.emit()
 
+func travel_days(id: String) -> int:
+	var target:=entry(id)
+	if target.is_empty() or id==location: return 0
+	return maxi(1,ceili(point().distance_to(target.point)*7.0))
+
 func travel(id: String) -> bool:
 	var target := entry(id)
 	if target.is_empty() or pending != "":
 		return false
 	if id != location:
-		var distance := point().distance_to(target.point)
-		advance_days(maxi(1, ceili(distance * 7.0)))
+		advance_days(travel_days(id))
 		location = id
 		guide_mask |= 8
 		note("Отряд прибыл: " + target.name)
@@ -367,6 +383,7 @@ func trade(buy: bool) -> bool:
 		realm.settlements[location].treasury -= value
 		market[location] += 5
 	changed.emit()
+	checkpoint.emit()
 	return true
 
 func level() -> int: return 1 + hero_xp / 100
@@ -420,6 +437,30 @@ func claim_contract(id: String) -> bool:
 func wait_day() -> bool:
 	if pending != "": return false
 	advance_days(1)
+	checkpoint.emit()
+	return true
+
+# A destitute captain can recover through paid day labour rather than a reset.
+# The coin is transferred from the local treasury; the food is a worker's harvest.
+func can_work() -> bool:
+	return pending=="" and is_town() and not hostile_town() and realm.threat_at(location)=="" and (gold<60 or grain<daily_food() or int(realm.standing.get(town_owner(location),0))<=-40)
+
+func work_pay() -> int:
+	if not is_town(): return 0
+	return mini(JOB_PAY,int(realm.settlements[location].treasury))
+
+func work_day() -> bool:
+	if not can_work(): return false
+	var town: Dictionary=realm.settlements[location]
+	var pay: int=work_pay()
+	town.treasury-=pay
+	gold+=pay
+	grain+=JOB_FOOD
+	realm.adjust_standing(town.owner,2)
+	advance_days(1)
+	hp=mini(100,hp+JOB_HEAL)
+	work_days+=1
+	note("Подённая работа: заработано %d зол., собрано %d еды. Прошли сутки." % [pay,JOB_FOOD])
 	return true
 
 func rest() -> bool:
@@ -452,7 +493,7 @@ func start_battle() -> Dictionary:
 		"terrain":"moor" if location=="camp_b" else ("coast" if location=="camp_c" or location in ["mar","reed"] else "forest")}
 
 func finish_battle(id: String, won: bool, results: Array, health: int) -> bool:
-	if pending == "" or pending != id or not party.apply_result(deployment,results,won):
+	if pending == "" or pending != id or health<0 or health>100 or (won and health==0) or not party.apply_result(deployment,results,won):
 		return false
 	var army := pending_army
 	var siege := pending_siege
@@ -497,108 +538,143 @@ func finish_battle(id: String, won: bool, results: Array, health: int) -> bool:
 		note("Поражение. Остатки отряда отступили в "+entry(location).name+".")
 	return true
 
-func save_to(path: String = SAVE_PATH) -> bool:
-	if pending != "":
-		return false
-	var data := {"version":VERSION, "guide":guide_mask, "day":day,"gold":gold,"grain":grain,"troops":troops,"renown":renown,
+func snapshot() -> Dictionary:
+	return {"version":VERSION, "guide":guide_mask,"work_days":work_days,"day":day,"gold":gold,"grain":grain,"troops":troops,"renown":renown,
 		"hp":hp,"location":location,"defeated":defeated,"stock":recruit_stock,"log":logbook,
 		"party":party.serialize(),"hero_xp":hero_xp,"gear":gear,"market":market,"contracts":contracts,"realm":realm.serialize(),"clan":clan.serialize()}
-	var file := FileAccess.open(path + ".tmp", FileAccess.WRITE)
-	if file == null:
-		return false
-	file.store_string(JSON.stringify(data))
-	file.close()
-	return DirAccess.rename_absolute(path + ".tmp", path) == OK
+
+func _integer(value: Variant, lower: int, upper: int) -> bool:
+	return (value is int or value is float) and is_finite(float(value)) and float(value)==floorf(float(value)) and value>=lower and value<=upper
+
+func save_to(path: String = SAVE_PATH) -> bool:
+	if pending!="": return false
+	var body:=JSON.stringify(snapshot())
+	if _decode_snapshot(STORE.parse(body)).is_empty(): return false
+	var prior:=STORE.read_text(path)
+	# Repeated saves of unchanged state must not erase the previous checkpoint.
+	if prior==body: return true
+	if not STORE.prepare(path,body): return false
+	# Never replace a good backup with a corrupt or unreadable primary.
+	if not _decode_snapshot(STORE.parse(prior)).is_empty():
+		if not STORE.atomic_text(path+".bak",prior):
+			DirAccess.remove_absolute(path+".tmp")
+			return false
+	return STORE.commit_prepared(path)
+
+func save_summary(path: String = SAVE_PATH) -> Dictionary:
+	var data:=_decode_snapshot(STORE.parse(STORE.read_text(path)))
+	if data.is_empty(): return {}
+	return {"day":data.day,"gold":data.gold,"location":data.location,"troops":data.party.members.size()}
 
 func load_from(path: String = SAVE_PATH) -> bool:
-	if pending != "": return false
-	if not FileAccess.file_exists(path):
-		return false
-	var parser := JSON.new()
-	if parser.parse(FileAccess.get_file_as_string(path)) != OK:
-		return false
-	var raw: Variant = parser.data
-	if not raw is Dictionary or not [1.0,2.0,3.0,4.0,5.0,float(VERSION)].has(raw.get("version")):
-		return false
-	for key in ["day","gold","grain","troops","renown","hp"]:
-		if not (raw.get(key) is float or raw.get(key) is int):
-			return false
-	if not raw.get("location") is String or entry(raw.location).is_empty():
-		return false
-	if not raw.get("defeated") is Dictionary or not raw.get("stock") is Dictionary or not raw.get("log") is Array:
-		return false
-	# Validate all new state into temporaries before replacing the current campaign.
-	var restored_guide := 0
-	if raw.version >= 6:
-		var mask: Variant = raw.get("guide")
-		if not (mask is float or mask is int) or not is_finite(float(mask)) or float(mask)<0 or float(mask)>GUIDE_ALL or float(mask)!=floorf(float(mask)): return false
-		restored_guide=int(mask)
-	var restored_party = PARTY.new()
-	var restored_gear := {}
-	var restored_market := {}
-	var restored_contracts := {}
-	var restored_xp := 0
-	if raw.version >= 2:
-		if not restored_party.deserialize(raw.get("party")): return false
-		if restored_party.members.size() != int(raw.troops): return false
-		if not (raw.get("hero_xp") is float or raw.get("hero_xp") is int): return false
-		restored_xp = clampi(int(raw.hero_xp),0,100000)
-		for key in ["gear","market","contracts"]:
-			if not raw.get(key) is Dictionary: return false
-		for id in GEAR:
-			if raw.gear.get(id) == true: restored_gear[id] = true
-		for contract in CONTRACTS:
-			var state: Variant = raw.contracts.get(contract.id)
-			if state == "active" or (state == "paid" and raw.defeated.get(contract.id) == true):
-				restored_contracts[contract.id] = state
-	else:
-		for i in range(clampi(int(raw.troops),0,PARTY.MAX_SIZE)): restored_party.add()
-	for town in TOWNS:
-		var supply: Variant = raw.market.get(town.id,30) if raw.version >= 2 else 30
-		if not (supply is float or supply is int): return false
-		restored_market[town.id] = clampi(int(supply),0,60)
-	var restored_realm = REALM.new()
-	restored_realm.reset(TOWNS,FACTIONS)
-	if raw.version >= 3 and not restored_realm.deserialize(raw.get("realm"),maxi(1,int(raw.day))): return false
-	var restored_clan = CLAN.new()
-	if raw.version >= 4 and not restored_clan.deserialize(raw.get("clan"),restored_realm): return false
-	# Old formats lacked action history; only infer milestones with durable evidence.
-	if raw.version < 6:
-		if restored_party.next_id>6: restored_guide |= 1
-		if not restored_contracts.is_empty(): restored_guide |= 4
-		if raw.location!="vel": restored_guide |= 8
-		if restored_xp>0 or not raw.defeated.is_empty(): restored_guide |= 16
-		if "paid" in restored_contracts.values(): restored_guide |= 32
-	guide_mask=restored_guide
-	realm = restored_realm
-	clan = restored_clan
-	party = restored_party
-	gear = restored_gear
-	market = restored_market
-	contracts = restored_contracts
-	hero_xp = restored_xp
-	deployment = []
-	day = maxi(1, int(raw.day))
-	gold = maxi(0, int(raw.gold))
-	grain = maxi(0, int(raw.grain))
-	renown = maxi(0, int(raw.renown))
-	hp = clampi(int(raw.hp), 1, 100)
-	location = raw.location
-	defeated = {}
-	for camp in CAMPS:
-		if raw.defeated.get(camp.id) == true:
-			defeated[camp.id] = true
-	recruit_stock = {}
-	for town in TOWNS:
-		var value: Variant = raw.stock.get(town.id, 5)
-		recruit_stock[town.id] = clampi(int(value),0,5) if value is float or value is int else 5
-	logbook = []
-	for line in raw.log.slice(0,25):
-		if line is String:
-			logbook.append(line)
-	pending = ""
-	pending_army = ""
-	pending_strength = 0
-	pending_siege = ""
-	changed.emit()
+	if pending!="": return false
+	var data:=_decode_snapshot(STORE.parse(STORE.read_text(path)))
+	if data.is_empty(): return false
+	_apply_snapshot(data)
 	return true
+
+func recover_backup(path: String = SAVE_PATH) -> bool:
+	# Separate explicit operation: never silently roll the campaign back.
+	if pending!="": return false
+	var data:=_decode_snapshot(STORE.parse(STORE.read_text(path+".bak")))
+	if data.is_empty(): return false
+	_apply_snapshot(data)
+	return true
+
+func _decode_snapshot(raw: Variant) -> Dictionary:
+	if not raw is Dictionary or not _integer(raw.get("version"),1,VERSION): return {}
+	if not _integer(raw.get("day"),1,MAX_COUNTER) or not _integer(raw.get("hp"),1,100) or not _integer(raw.get("troops"),0,PARTY.MAX_SIZE): return {}
+	for key in ["gold","grain","renown"]:
+		if not _integer(raw.get(key),0,MAX_COUNTER): return {}
+	if not raw.get("location") is String or entry(raw.location).is_empty(): return {}
+	if not raw.get("defeated") is Dictionary or not raw.get("stock") is Dictionary or not raw.get("log") is Array: return {}
+	var restored_defeated: Dictionary={}
+	for id in raw.defeated:
+		if not id is String or not entry(id).has("strength") or not raw.defeated[id] is bool or not raw.defeated[id]: return {}
+		restored_defeated[id]=true
+	var restored_stock: Dictionary={}
+	for id in raw.stock:
+		if not id is String or not entry(id).has("grain") or not _integer(raw.stock[id],0,5): return {}
+	for town in TOWNS:
+		if raw.version>=7 and not raw.stock.has(town.id): return {}
+		restored_stock[town.id]=int(raw.stock.get(town.id,5))
+	var restored_log: Array[String]=[]
+	if raw.version>=7 and raw.log.size()>25: return {}
+	for line in raw.log.slice(0,25):
+		if not line is String or line.length()>512: return {}
+		restored_log.append(line)
+	var restored_work:=0
+	if raw.version>=7:
+		if not _integer(raw.get("work_days"),0,int(raw.day)-1): return {}
+		restored_work=int(raw.work_days)
+	var restored_guide:=0
+	if raw.version>=6:
+		if not _integer(raw.get("guide"),0,GUIDE_ALL): return {}
+		restored_guide=int(raw.guide)
+	var restored_party=PARTY.new()
+	var restored_gear: Dictionary={}
+	var restored_market: Dictionary={}
+	var restored_contracts: Dictionary={}
+	var restored_xp:=0
+	if raw.version>=2:
+		if not restored_party.deserialize(raw.get("party")) or restored_party.members.size()!=int(raw.troops): return {}
+		if not _integer(raw.get("hero_xp"),0,100000): return {}
+		restored_xp=int(raw.hero_xp)
+		for key in ["gear","market","contracts"]:
+			if not raw.get(key) is Dictionary: return {}
+		for id in raw.gear:
+			if not GEAR.has(id) or not raw.gear[id] is bool or not raw.gear[id]: return {}
+			restored_gear[id]=true
+		for id in raw.contracts:
+			if not id is String or not entry(id).has("strength") or not raw.contracts[id] in ["active","paid"]: return {}
+			if raw.contracts[id]=="paid" and not restored_defeated.has(id): return {}
+			restored_contracts[id]=raw.contracts[id]
+		for id in raw.market:
+			if not id is String or not entry(id).has("grain") or not _integer(raw.market[id],0,60): return {}
+	else:
+		for i in range(int(raw.troops)): restored_party.add()
+	for town in TOWNS:
+		var supply: Variant=raw.market.get(town.id,30) if raw.version>=2 else 30
+		if raw.version>=7 and not raw.market.has(town.id): return {}
+		if not _integer(supply,0,60): return {}
+		restored_market[town.id]=int(supply)
+	var restored_realm=REALM.new()
+	restored_realm.reset(TOWNS,FACTIONS)
+	if raw.version>=3 and not restored_realm.deserialize(raw.get("realm"),int(raw.day)): return {}
+	var restored_clan=CLAN.new()
+	if raw.version>=4 and not restored_clan.deserialize(raw.get("clan"),restored_realm): return {}
+	if raw.version<6:
+		if restored_party.next_id>6: restored_guide|=1
+		if not restored_contracts.is_empty(): restored_guide|=4
+		if raw.location!="vel": restored_guide|=8
+		if restored_xp>0 or not restored_defeated.is_empty(): restored_guide|=16
+		if "paid" in restored_contracts.values(): restored_guide|=32
+	return {"work_days":restored_work,"guide":restored_guide,"realm":restored_realm,"clan":restored_clan,"party":restored_party,"gear":restored_gear,
+		"market":restored_market,"contracts":restored_contracts,"hero_xp":restored_xp,"day":int(raw.day),"gold":int(raw.gold),"grain":int(raw.grain),
+		"renown":int(raw.renown),"hp":int(raw.hp),"location":raw.location,"defeated":restored_defeated,"stock":restored_stock,"log":restored_log}
+
+func _apply_snapshot(data: Dictionary) -> void:
+	work_days=data.work_days
+	guide_mask=data.guide
+	realm=data.realm
+	clan=data.clan
+	party=data.party
+	gear=data.gear
+	market=data.market
+	contracts=data.contracts
+	hero_xp=data.hero_xp
+	deployment=[]
+	day=data.day
+	gold=data.gold
+	grain=data.grain
+	renown=data.renown
+	hp=data.hp
+	location=data.location
+	defeated=data.defeated
+	recruit_stock=data.stock
+	logbook=data.log
+	pending=""
+	pending_army=""
+	pending_strength=0
+	pending_siege=""
+	changed.emit()

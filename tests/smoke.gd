@@ -433,10 +433,10 @@ func presentation_trial(c: Node) -> void:
 	battle_data=c.start_battle()
 	check(c.finish_battle(battle_data.id,true,outcomes(battle_data,60),80) and c.guide_count()==5,"guide records successful victory only")
 	check(c.travel("vel") and c.claim_contract("camp_a") and c.guide_count()==6 and c.guide_mask==c.GUIDE_ALL,"guide completes through real contract cycle")
-	check(c.save_to(save),"guide progress saved in v6")
+	check(c.save_to(save),"guide progress saved in v7")
 	var snapshot: Dictionary=JSON.parse_string(FileAccess.get_file_as_string(save))
 	c.reset()
-	check(c.load_from(save) and c.guide_count()==6 and not prefs.values.hints,"v6 guide roundtrip independent from preferences")
+	check(c.load_from(save) and c.guide_count()==6 and not prefs.values.hints,"v7 guide roundtrip independent from preferences")
 	var prior_gold: int=c.gold
 	snapshot.guide=64
 	write_json(save,snapshot)
@@ -489,7 +489,7 @@ func run() -> void:
 	check(c.party.members[1].xp==20 and c.hero_xp==84,"soldier and hero experience")
 	check(c.save_to("user://crown_smoke.json"),"save")
 	c.reset()
-	check(c.load_from("user://crown_smoke.json") and c.gold==reward and c.troops==6 and c.party.ready_count()==5 and c.gear.has("steel") and c.contracts.camp_a=="active","version 6 save roundtrip")
+	check(c.load_from("user://crown_smoke.json") and c.gold==reward and c.troops==6 and c.party.ready_count()==5 and c.gear.has("steel") and c.contracts.camp_a=="active","version 7 save roundtrip")
 	check(c.save_to("user://crown_smoke.json"),"replace save")
 	var corrupt := FileAccess.open("user://crown_smoke_bad.json",FileAccess.WRITE)
 	corrupt.store_string("{invalid")

@@ -20,6 +20,7 @@ var autosave_path: String = Campaign.SAVE_PATH
 func _ready() -> void:
 	theme = _theme()
 	Campaign.changed.connect(refresh)
+	Campaign.checkpoint.connect(_on_checkpoint)
 	show_menu()
 
 func _theme() -> Theme:
@@ -96,13 +97,77 @@ func show_menu() -> void:
 	brand.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_label(column,"ПЕПЕЛЬНАЯ КОРОНА",46).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_label(column,"Средневековая RPG-стратегия  •  Эйрвальд",20).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_button(column,"Новая кампания",func(): Campaign.reset(); show_campaign())
-	_button(column,"Продолжить",func():
-		if Campaign.load_from(autosave_path): show_campaign()
-		else: message = "Сохранение недоступно."; show_menu(), not FileAccess.file_exists(autosave_path))
+	var primary: Dictionary=Campaign.save_summary(autosave_path)
+	var backup: Dictionary=Campaign.save_summary(autosave_path+".bak")
+	_button(column,"Новая кампания",_new_campaign_request)
+	_button(column,"Продолжить" if primary.is_empty() else "Продолжить · день %d" % primary.day,func():
+		if Campaign.load_from(autosave_path):
+			message=""
+			show_campaign()
+		else: message="Сохранение недоступно."; show_menu(),primary.is_empty())
+	if not backup.is_empty():
+		_button(column,"Резервная копия · день %d" % backup.day,_backup_request)
+	if primary.is_empty() and FileAccess.file_exists(autosave_path):
+		_label(column,"Основное сохранение повреждено или не поддерживается.",17).modulate=Color("#e4a77d")
 	_button(column,"Настройки",func(): show_settings(show_menu))
 	_label(column,message,18).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_label(column,"Версия 0.6.0  /  разработка",16).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_label(column,"Версия 0.9.0  /  разработка",16).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+func _confirm_screen(title: String, description: String, action: String, callback: Callable) -> void:
+	_screen()
+	var center:=CenterContainer.new()
+	screen.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var column:=VBoxContainer.new()
+	column.custom_minimum_size.x=530
+	column.add_theme_constant_override("separation",14)
+	center.add_child(column)
+	_label(column,title,30)
+	_label(column,description,20)
+	_button(column,action,callback)
+	_button(column,"Отмена",show_menu)
+
+func _new_campaign_request() -> void:
+	if FileAccess.file_exists(autosave_path) or FileAccess.file_exists(autosave_path+".bak"):
+		_confirm_screen("Начать заново?","Текущая кампания будет заменена. Последнее исправное сохранение останется резервной копией до следующего сохранения.","Начать новую кампанию",_begin_campaign)
+	else:
+		_begin_campaign()
+
+func _begin_campaign() -> void:
+	Campaign.reset()
+	message="" if Campaign.save_to(autosave_path) else "Новую кампанию пока не удалось сохранить."
+	show_campaign()
+
+func _backup_request() -> void:
+	var backup: Dictionary=Campaign.save_summary(autosave_path+".bak")
+	if backup.is_empty():
+		message="Резервная копия недоступна."
+		show_menu()
+		return
+	_confirm_screen("Восстановить резерв?", "День %d · %s · золото %d.\nДействия после этой записи будут отменены." % [backup.day,Campaign.entry(backup.location).name,backup.gold],"Восстановить",_restore_backup)
+
+func _restore_backup() -> void:
+	if not Campaign.recover_backup(autosave_path):
+		message="Не удалось прочитать резервную копию."
+		show_menu()
+		return
+	message="Резерв восстановлен." if Campaign.save_to(autosave_path) else "Резерв загружен, но запись не удалась."
+	show_campaign()
+
+func _on_checkpoint() -> void:
+	# Battle settlement is saved after replacing the battlefield UI.
+	if not is_instance_valid(status) or Campaign.pending!="": return
+	if not Campaign.save_to(autosave_path):
+		message="Автосохранение не удалось — попробуйте «Сохранить»."
+		if is_instance_valid(journal): journal.text=message+"\n"+"\n".join(Campaign.logbook.slice(0,3))
+	elif message.begins_with("Автосохранение не удалось"):
+		message=""
+		if is_instance_valid(journal): journal.text="\n".join(Campaign.logbook.slice(0,3))
+
+func _notification(what: int) -> void:
+	if what==NOTIFICATION_APPLICATION_PAUSED and is_instance_valid(status):
+		_on_checkpoint()
+
 
 func show_settings(return_to: Callable) -> void:
 	_screen()
@@ -144,6 +209,36 @@ func show_settings(return_to: Callable) -> void:
 			else:
 				toggle.set_pressed_no_signal(Preferences.values[key])
 				feedback.text="Не удалось сохранить настройку.")
+	_button(column,"Лицензии и авторство",func(): show_licenses(func(): show_settings(return_to)))
+	_button(column,"Назад",return_to)
+
+func license_text() -> String:
+	var lines:=PackedStringArray(["PROJECT ZERO: Crown of Ash — оригинальный мир Эйрвальд. Модели, география, интерфейс, музыка и эффекты созданы процедурно в проекте.\n\nGODOT ENGINE\n",Engine.get_license_text()])
+	for part in Engine.get_copyright_info():
+		lines.append("\n"+str(part.get("name","")))
+		for record in part.get("parts",[]):
+			lines.append("Лицензия: "+str(record.get("license","")))
+			for holder in record.get("copyright",[]): lines.append(str(holder))
+	var licenses:=Engine.get_license_info()
+	for key in licenses:
+		lines.append("\n"+str(key)+"\n"+str(licenses[key]))
+	return "\n".join(lines)
+
+func show_licenses(return_to: Callable) -> void:
+	_screen()
+	var frame:=MarginContainer.new()
+	screen.add_child(frame)
+	frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	for side in ["top","bottom","left","right"]: frame.add_theme_constant_override("margin_"+side,24)
+	var column:=VBoxContainer.new()
+	frame.add_child(column)
+	_label(column,"Лицензии и авторство",32)
+	var body:=RichTextLabel.new()
+	body.text=license_text()
+	body.add_theme_font_size_override("normal_font_size",17)
+	body.size_flags_vertical=Control.SIZE_EXPAND_FILL
+	body.selection_enabled=true
+	column.add_child(body)
 	_button(column,"Назад",return_to)
 
 func _leave_campaign() -> void:
@@ -263,7 +358,13 @@ func refresh() -> void:
 	else:
 		details.text = "Лагерь противника · %d бойцов\n%s" % [item.strength,"Разгромлен" if Campaign.defeated.has(item.id) else "Отряд готов к столкновению"]
 	if not current:
-		_button(actions,"Отправиться • %d дн." % maxi(1,ceili(Campaign.point().distance_to(item.point)*7)),func(): Campaign.travel(selected_id))
+		var duration: int=Campaign.travel_days(selected_id)
+		var food: int=duration*Campaign.daily_food()
+		var wages: int=duration*Campaign.party.wage()
+		_label(actions,"Расход в пути: примерно %d еды и %d золота." % [food,wages],17)
+		if Campaign.grain<food or Campaign.gold<wages:
+			_label(actions,"Запасов может не хватить: возможны ранения и уход бойцов.",17).modulate=Color("#efae82")
+		_button(actions,"Отправиться • %d дн." % duration,func(): Campaign.travel(selected_id))
 	elif item.has("grain"):
 		var allowed: bool = Campaign.services_available()
 		var threat: String = Campaign.defense_threat()
@@ -284,6 +385,9 @@ func refresh() -> void:
 		_button(actions,"Продать 5 провианта   +%d" % (maxi(1,price-2)*5),func():
 			if Campaign.trade(false): Soundscape.cue("trade"),not allowed or Campaign.grain<5 or Campaign.market[selected_id]>55 or Campaign.realm.settlements[selected_id].treasury<maxi(1,price-2)*5)
 		_button(actions,"Отдохнуть   −12",func(): Campaign.rest(),not allowed or Campaign.gold<12)
+		if Campaign.can_work():
+			_button(actions,"Подённая работа • +%d зол." % Campaign.work_pay(),func(): Campaign.work_day())
+			_label(actions,"1 день · собрать 3 еды · восстановить 25 здоровья · +2 отношения. Обычные расходы отряда сохраняются.",16)
 		_button(actions,"Передать гарнизону 10 еды",func(): Campaign.donate_supply(),not Campaign.can_donate_supply())
 		_button(actions,"Ждать один день",func(): Campaign.wait_day())
 		if Campaign.owns_land(selected_id):
@@ -293,8 +397,8 @@ func refresh() -> void:
 
 func _party_page() -> void:
 	heading.text = "Ваш отряд"
-	details.text = "Уровень %d · Опыт %d · Здоровье %d\nГотовы %d из %d · Жалование %d/день" % [
-		Campaign.level(),Campaign.hero_xp,Campaign.hp,Campaign.party.ready_count(),Campaign.troops,Campaign.party.wage()]
+	details.text = "Уровень %d · Опыт %d · Здоровье %d\nГотовы %d из %d · Жалование %d/день\nПровиант %d/день · Дней работы %d" % [
+		Campaign.level(),Campaign.hero_xp,Campaign.hp,Campaign.party.ready_count(),Campaign.troops,Campaign.party.wage(),Campaign.daily_food(),Campaign.work_days]
 	for role in PARTY.ROLES:
 		var total := 0
 		var wounded := 0
@@ -418,11 +522,18 @@ func _unit_description(unit: Dictionary) -> String:
 	if unit.state == "march": return "%s → %s (%d дн.)" % [Campaign.entry(unit.at).name,Campaign.entry(unit.target).name,unit.eta]
 	return Campaign.entry(unit.at).name
 
+func _save_before_encounter() -> bool:
+	if Campaign.pending!="": return false
+	if Campaign.save_to(autosave_path): return true
+	message="Не удалось создать контрольную точку перед боем."
+	refresh()
+	return false
+
 func start_battle() -> void:
-	_open_battle(Campaign.start_battle())
+	if _save_before_encounter(): _open_battle(Campaign.start_battle())
 
 func start_siege() -> void:
-	_open_battle(Campaign.start_siege())
+	if _save_before_encounter(): _open_battle(Campaign.start_siege())
 
 func _open_battle(info: Dictionary) -> void:
 	if info.is_empty():

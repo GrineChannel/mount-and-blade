@@ -4,6 +4,9 @@ signal finished(id: String, won: bool, results: Array, health: int)
 const PARTY = preload("res://scripts/party.gd")
 var config: Dictionary
 var actors: Array[Dictionary] = []
+# Stable team indexes avoid scanning the opposing side for friendly separation.
+var teams: Array = [[],[]]
+var physics_tick := 0
 var hero: Dictionary
 var camera: Camera3D
 var hud: CanvasLayer
@@ -236,12 +239,13 @@ func _soldier(p: Vector3, team: int, is_hero: bool, health: int = 65, role: Stri
 	blade.visible=role!="archer"
 	var stats: Dictionary = PARTY.ROLES[role]
 	var actor := {"node":root,"team":team,"hero":is_hero,"hp":health,"cooldown":rng.randf_range(.1,.45),"blade":blade,"swing":0.0,
-		"id":member_id,"role":role,"legs":legs,"arms":arms,"shield":shield,"last_pose":p,"stride":absf(p.x)*.4,"damage":int(config.get("hero_damage",36)) if is_hero else int(stats.damage),
+		"id":member_id,"role":role,"pose_slot":actors.size(),"pose_elapsed":0.0,"legs":legs,"arms":arms,"shield":shield,"last_pose":p,"stride":absf(p.x)*.4,"damage":int(config.get("hero_damage",36)) if is_hero else int(stats.damage),
 		"armor":int(config.get("hero_armor",0)) if is_hero else int(stats.armor),
 		"bow":bow,"arrows":20 if is_hero and config.get("bow",false) else (16 if role=="archer" else 0),
 		"slot":actors.size()-1 if team==0 else -1,
 		"reach":2.05 if is_hero else float(stats.reach),"speed":float(stats.speed)}
 	actors.append(actor)
+	teams[team].append(actor)
 	return actor
 
 func _make_hud() -> void:
@@ -440,10 +444,11 @@ func _notification(what: int) -> void:
 func _nearest(actor: Dictionary, team: int) -> Dictionary:
 	var nearest: Dictionary={}
 	var distance: float=INF
-	for candidate in actors:
-		if candidate.team!=team or candidate.hp<=0:
+	var origin: Vector3=actor.node.position
+	for candidate in teams[team]:
+		if candidate.hp<=0:
 			continue
-		var d: float=actor.node.position.distance_squared_to(candidate.node.position)
+		var d: float=origin.distance_squared_to(candidate.node.position)
 		if d<distance:
 			distance=d
 			nearest=candidate
@@ -549,6 +554,13 @@ func _update_lesson(input_dir: Vector2, block: bool, attack: bool) -> void:
 
 func _pose(actor: Dictionary, delta: float, block: bool) -> void:
 	var position: Vector3=actor.node.position
+	actor.pose_elapsed+=delta
+	# Distant soldiers animate at 1/3 cadence, staggered across physics frames.
+	# Movement, health, cooldowns and AI remain full-rate.
+	if not actor.hero and position.distance_squared_to(hero.node.position)>484 and (physics_tick+int(actor.pose_slot))%3!=0:
+		return
+	delta=actor.pose_elapsed
+	actor.pose_elapsed=0.0
 	var moved: float=position.distance_to(actor.last_pose)
 	actor.last_pose=position
 	actor.stride=fmod(float(actor.stride)+moved*4.5,TAU)
@@ -572,6 +584,7 @@ func _pose(actor: Dictionary, delta: float, block: bool) -> void:
 func _physics_process(delta: float) -> void:
 	if ended or hero.is_empty():
 		return
+	physics_tick+=1
 	var keys := Vector2(float(Input.is_physical_key_pressed(KEY_D))-float(Input.is_physical_key_pressed(KEY_A)),float(Input.is_physical_key_pressed(KEY_S))-float(Input.is_physical_key_pressed(KEY_W)))
 	var input_dir: Vector2=(direction+keys).limit_length(1)
 	var block: bool=guarding or Input.is_physical_key_pressed(KEY_SHIFT)
@@ -592,23 +605,26 @@ func _physics_process(delta: float) -> void:
 		if _special_ai(actor,delta): continue
 		var target := _nearest(actor,1-int(actor.team))
 		if target.is_empty(): continue
-		var v: Vector3=target.node.position-actor.node.position
+		var origin: Vector3=actor.node.position
+		var v: Vector3=target.node.position-origin
+		var distance: float=v.length()
 		var separation:=Vector3.ZERO
-		for other in actors:
-			if other.node==actor.node or other.hp<=0 or other.team!=actor.team: continue
-			var offset: Vector3=actor.node.position-other.node.position
-			if offset.length_squared()<1.25 and offset.length_squared()>.001:
+		for other in teams[actor.team]:
+			if other.node==actor.node or other.hp<=0: continue
+			var offset: Vector3=origin-other.node.position
+			var squared: float=offset.length_squared()
+			if squared<1.25 and squared>.001:
 				separation+=offset.normalized()*.65
 		var ranged: bool=actor.role=="archer" and actor.arrows>0
-		if ranged and v.length()<=ARROW_RANGE and _clear_shot(actor.node.position,target.node.position):
-			if v.length()<2.6 and (actor.team==1 or order=="В атаку"):
+		if ranged and distance<=ARROW_RANGE and _clear_shot(actor.node.position,target.node.position):
+			if distance<2.6 and (actor.team==1 or order=="В атаку"):
 				_movement(actor,-v.normalized()+separation,delta,float(actor.speed))
 			_shoot(actor,target)
 			continue
-		if actor.team==0 and order!="В атаку" and v.length()>float(actor.reach):
+		if actor.team==0 and order!="В атаку" and distance>float(actor.reach):
 			var follow: Vector3=_formation_goal(actor)-actor.node.position
 			_movement(actor,follow.normalized()+separation if follow.length()>.7 else separation,delta,3.2)
-		elif v.length()>float(actor.reach) - .18:
+		elif distance>float(actor.reach) - .18:
 			_movement(actor,v.normalized()+separation,delta,float(actor.speed) if actor.team==0 else float(actor.speed)*.91)
 		else:
 			actor.node.rotation.y=atan2(-v.x,-v.z)
@@ -620,9 +636,11 @@ func _physics_process(delta: float) -> void:
 		_pose(actor,delta,actor.hero and block)
 		if actor.team==1: enemies+=1
 		elif not actor.hero: allies+=1
-	info.text="Здоровье %d    Союзники %d    Противники %d" % [hero.hp,allies,enemies]
+	var counters: String="Здоровье %d    Союзники %d    Противники %d" % [hero.hp,allies,enemies]
+	if info.text!=counters: info.text=counters
 	var status: String="Лук: %d стрел" % hero.arrows if hero_bow else ("Меч · %d стрел" % hero.arrows if config.get("bow",false) else "Меч")
-	orders.text="%s  ·  %s  ·  %s%s" % [terrain_name,order,status,"  ·  Верхом" if mounted else ""]
+	var order_text: String="%s  ·  %s  ·  %s%s" % [terrain_name,order,status,"  ·  Верхом" if mounted else ""]
+	if orders.text!=order_text: orders.text=order_text
 	var desired: Vector3=hero.node.position+Vector3(0,11,15)
 	camera.position=camera.position.lerp(desired,minf(1,delta*6))
 	camera.look_at(hero.node.position+Vector3(0,0,-4))

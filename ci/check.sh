@@ -16,3 +16,5 @@ run_godot() {
 run_godot import --editor --import --quit
 run_godot smoke --script res://tests/smoke.gd
 grep -Fxq 'Smoke tests: 0 failures' "$logs/smoke"
+run_godot reliability --script res://tests/reliability.gd
+grep -Fxq 'Reliability tests: 0 failures' "$logs/reliability"

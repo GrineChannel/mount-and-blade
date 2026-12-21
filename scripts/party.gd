@@ -110,17 +110,18 @@ func deserialize(raw: Variant) -> bool:
 		if not value is Dictionary: return false
 		for field in ["id","xp","wounds"]:
 			if not (value.get(field) is int or value.get(field) is float): return false
-			if float(value[field]) != floorf(float(value[field])): return false
+			if not is_finite(float(value[field])) or float(value[field]) != floorf(float(value[field])): return false
 		if not value.get("role") is String or not ROLES.has(value.role): return false
+		if value.id < 1 or value.id >= 1000000000: return false
 		var id := int(value.id)
-		if id < 1 or id >= 1000000000 or seen.has(id): return false
+		if seen.has(id): return false
 		if value.xp < 0 or value.xp > 100000 or value.wounds < 0 or value.wounds > 3: return false
 		seen[id] = true
 		maximum = maxi(maximum,id)
 		restored.append({"id":id,"role":value.role,"xp":int(value.xp),"wounds":int(value.wounds)})
 	var raw_next: Variant = raw.get("next_id")
 	if not (raw_next is float or raw_next is int): return false
-	if float(raw_next) != floorf(float(raw_next)) or raw_next <= maximum or raw_next >= 1000000000: return false
+	if not is_finite(float(raw_next)) or float(raw_next) != floorf(float(raw_next)) or raw_next <= maximum or raw_next >= 1000000000: return false
 	members = restored
 	next_id = int(raw_next)
 	return true
