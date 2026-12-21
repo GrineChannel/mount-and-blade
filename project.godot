@@ -6,6 +6,7 @@ config/name="PROJECT ZERO: Crown of Ash"
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.3", "GL Compatibility")
 config/version="1.0.0-rc.1"
+config/icon="res://assets/crown_icon.png"
 
 [autoload]
 Preferences="*res://scripts/preferences.gd"

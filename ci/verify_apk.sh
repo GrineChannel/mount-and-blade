@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Verify actual Android output, never only the export preset.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "APK validation failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 cd "$(dirname "$0")/.."
 apk="${1:?pass APK path}"
 report="${2:?pass report path}"
@@ -21,11 +22,18 @@ trap 'rm -rf "$scratch"' EXIT
 unzip -tq "$apk"
 unzip -Z1 "$apk" > "$scratch/entries"
 abis="$(awk -F/ '/^lib\/[^/]+\/.*\.so$/ { print $2 }' "$scratch/entries" | sort -u)"
+printf "APK native ABIs: %s\n" "$abis"
 test "$abis" = arm64-v8a
 "$aapt" dump badging "$apk" > "$scratch/badging"
 "$aapt" dump permissions "$apk" > "$scratch/permissions"
 "$aapt" dump xmltree "$apk" AndroidManifest.xml > "$scratch/manifest"
-grep -Fq "package: name='com.projectzero.crownofash' versionCode='$code' versionName='$version'" "$scratch/badging"
+# aapt may present version fields in different orders.
+package_line="$(grep -m1 '^package:' "$scratch/badging")"
+printf 'APK package: %s\n' "$package_line"
+grep -Fq "name='com.projectzero.crownofash'" <<< "$package_line"
+grep -Fq "versionCode='$code'" <<< "$package_line"
+grep -Fq "versionName='$version'" <<< "$package_line"
+cat "$scratch/permissions"
 grep -q '^launchable-activity:' "$scratch/badging"
 if grep -Fq 'android.permission.INTERNET' "$scratch/permissions" || grep -Fq 'android.permission.INTERNET' "$scratch/manifest"; then
   echo "APK unexpectedly requests network access" >&2
