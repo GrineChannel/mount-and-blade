@@ -2,7 +2,17 @@ extends Node
 ## Sole authority for campaign state. Simulation advances only on travel/rest.
 signal changed
 const SAVE_PATH = "user://crown_campaign.json"
-const VERSION = 5
+const VERSION = 6
+# Each lesson is recorded only by a successful campaign action, in any order.
+const GUIDE_STEPS = [
+	{"bit":1,"title":"Пополнить отряд","hint":"В поселении откройте «Место» и наймите бойца."},
+	{"bit":2,"title":"Запасти провиант","hint":"Купите 5 единиц провианта у торговца."},
+	{"bit":4,"title":"Принять договор","hint":"В «Заданиях» возьмите договор у местного заказчика до зачистки лагеря."},
+	{"bit":8,"title":"Выйти на тракт","hint":"Выберите другое место на карте и отправьтесь туда. Дорога расходует еду и жалование."},
+	{"bit":16,"title":"Одержать победу","hint":"Разбейте противника. В бою удерживайте «Щит», двигайтесь и отдавайте приказы."},
+	{"bit":32,"title":"Получить награду","hint":"Вернитесь к заказчику выполненного договора и получите плату."}
+]
+const GUIDE_ALL = 63
 const CLAN = preload("res://scripts/clan.gd")
 const REALM = preload("res://scripts/realm.gd")
 const PARTY = preload("res://scripts/party.gd")
@@ -37,6 +47,7 @@ const CAMPS = [
 	{"id":"camp_b", "name":"Пепельные вольники", "point":Vector2(0.72,0.23), "strength":12},
 	{"id":"camp_c", "name":"Налётчики Старого тракта", "point":Vector2(0.66,0.58), "strength":18}
 ]
+var guide_mask: int = 0
 var day: int = 1
 var gold: int = 260
 var grain: int = 36
@@ -65,6 +76,7 @@ func _ready() -> void:
 	reset()
 
 func reset() -> void:
+	guide_mask = 0
 	day = 1
 	gold = 260
 	grain = 36
@@ -91,6 +103,17 @@ func reset() -> void:
 	logbook = ["Вы прибыли в Эйрвальд с небольшим отрядом."]
 	pending = ""
 	changed.emit()
+
+func guide_count() -> int:
+	var count := 0
+	for step in GUIDE_STEPS:
+		if guide_mask & int(step.bit): count += 1
+	return count
+
+func guide_hint() -> String:
+	for step in GUIDE_STEPS:
+		if not (guide_mask & int(step.bit)): return step.hint
+	return "Основы освоены. Набирайте опыт, поступайте на службу или развивайте торговлю."
 
 func entry(id: String) -> Dictionary:
 	for item in TOWNS + CAMPS:
@@ -150,6 +173,7 @@ func travel(id: String) -> bool:
 		var distance := point().distance_to(target.point)
 		advance_days(maxi(1, ceili(distance * 7.0)))
 		location = id
+		guide_mask |= 8
 		note("Отряд прибыл: " + target.name)
 	return true
 
@@ -270,7 +294,7 @@ func start_siege() -> Dictionary:
 	pending_strength = int(realm.settlements[location].garrison)
 	pending = "siege_%s_%d" % [location,day]
 	deployment = party.deploy()
-	return {"id":pending,"mode":"siege","town":entry(location).name,"gate_hp":130 if entry(location).kind=="Крепость" else 85,"allies":deployment.size(),"roster":deployment.duplicate(true),"enemies":pending_strength,"hp":hp,"hero_damage":36+2*(level()-1)+gear_bonus("damage"),"hero_armor":gear_bonus("armor"),"bow":gear.has("bow"),"horse":false}
+	return {"id":pending,"mode":"siege","town":entry(location).name,"banner":FACTIONS[town_owner(location)].color,"architecture":town_owner(location),"gate_hp":130 if entry(location).kind=="Крепость" else 85,"allies":deployment.size(),"roster":deployment.duplicate(true),"enemies":pending_strength,"hp":hp,"hero_damage":36+2*(level()-1)+gear_bonus("damage"),"hero_armor":gear_bonus("armor"),"bow":gear.has("bow"),"horse":false}
 
 func can_donate_supply() -> bool:
 	if pending != "" or not is_town() or hostile_town() or grain < 10 or int(market[location]) > 50: return false
@@ -315,6 +339,7 @@ func recruit() -> bool:
 	_credit_town(int(town.recruit))
 	party.add()
 	recruit_stock[location] = stock - 1
+	guide_mask |= 1
 	note("В отряд принят ополченец.")
 	return true
 
@@ -333,6 +358,7 @@ func trade(buy: bool) -> bool:
 		_credit_town(price * 5)
 		grain += 5
 		market[location] -= 5
+		guide_mask |= 2
 	else:
 		var value := maxi(1,price-2)*5
 		if grain < 5 or stock > 55 or int(realm.settlements[location].treasury)<value: return false
@@ -377,6 +403,7 @@ func take_contract(id: String) -> bool:
 	var contract := contract_for(location)
 	if pending != "" or hostile_town() or contract.is_empty() or contract.id != id or contracts.has(id) or defeated.has(id): return false
 	contracts[id] = "active"
+	guide_mask |= 4
 	note("Принят договор: " + entry(id).name)
 	return true
 
@@ -384,6 +411,7 @@ func claim_contract(id: String) -> bool:
 	var contract := contract_for(location)
 	if pending != "" or hostile_town() or contract.is_empty() or contract.id != id or contracts.get(id) != "active" or not defeated.has(id): return false
 	contracts[id] = "paid"
+	guide_mask |= 32
 	gold += int(contract.reward)
 	renown += 5
 	note("Получена награда за договор.")
@@ -436,6 +464,7 @@ func finish_battle(id: String, won: bool, results: Array, health: int) -> bool:
 	deployment = []
 	hp = clampi(health, 1, 100)
 	if won:
+		guide_mask |= 16
 		hero_xp = mini(100000, hero_xp + strength * 12)
 		if siege != "":
 			var former: String = realm.owner(siege)
@@ -471,7 +500,7 @@ func finish_battle(id: String, won: bool, results: Array, health: int) -> bool:
 func save_to(path: String = SAVE_PATH) -> bool:
 	if pending != "":
 		return false
-	var data := {"version":VERSION, "day":day,"gold":gold,"grain":grain,"troops":troops,"renown":renown,
+	var data := {"version":VERSION, "guide":guide_mask, "day":day,"gold":gold,"grain":grain,"troops":troops,"renown":renown,
 		"hp":hp,"location":location,"defeated":defeated,"stock":recruit_stock,"log":logbook,
 		"party":party.serialize(),"hero_xp":hero_xp,"gear":gear,"market":market,"contracts":contracts,"realm":realm.serialize(),"clan":clan.serialize()}
 	var file := FileAccess.open(path + ".tmp", FileAccess.WRITE)
@@ -489,7 +518,7 @@ func load_from(path: String = SAVE_PATH) -> bool:
 	if parser.parse(FileAccess.get_file_as_string(path)) != OK:
 		return false
 	var raw: Variant = parser.data
-	if not raw is Dictionary or not [1.0,2.0,3.0,4.0,float(VERSION)].has(raw.get("version")):
+	if not raw is Dictionary or not [1.0,2.0,3.0,4.0,5.0,float(VERSION)].has(raw.get("version")):
 		return false
 	for key in ["day","gold","grain","troops","renown","hp"]:
 		if not (raw.get(key) is float or raw.get(key) is int):
@@ -499,6 +528,11 @@ func load_from(path: String = SAVE_PATH) -> bool:
 	if not raw.get("defeated") is Dictionary or not raw.get("stock") is Dictionary or not raw.get("log") is Array:
 		return false
 	# Validate all new state into temporaries before replacing the current campaign.
+	var restored_guide := 0
+	if raw.version >= 6:
+		var mask: Variant = raw.get("guide")
+		if not (mask is float or mask is int) or not is_finite(float(mask)) or float(mask)<0 or float(mask)>GUIDE_ALL or float(mask)!=floorf(float(mask)): return false
+		restored_guide=int(mask)
 	var restored_party = PARTY.new()
 	var restored_gear := {}
 	var restored_market := {}
@@ -528,6 +562,14 @@ func load_from(path: String = SAVE_PATH) -> bool:
 	if raw.version >= 3 and not restored_realm.deserialize(raw.get("realm"),maxi(1,int(raw.day))): return false
 	var restored_clan = CLAN.new()
 	if raw.version >= 4 and not restored_clan.deserialize(raw.get("clan"),restored_realm): return false
+	# Old formats lacked action history; only infer milestones with durable evidence.
+	if raw.version < 6:
+		if restored_party.next_id>6: restored_guide |= 1
+		if not restored_contracts.is_empty(): restored_guide |= 4
+		if raw.location!="vel": restored_guide |= 8
+		if restored_xp>0 or not raw.defeated.is_empty(): restored_guide |= 16
+		if "paid" in restored_contracts.values(): restored_guide |= 32
+	guide_mask=restored_guide
 	realm = restored_realm
 	clan = restored_clan
 	party = restored_party

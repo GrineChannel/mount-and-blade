@@ -107,9 +107,23 @@ func _marker(pos: Vector2, title: String, c: Color, camp: bool, id: String) -> v
 	if camp:
 		draw_colored_polygon(PackedVector2Array([pos+Vector2(-8,7),pos+Vector2(0,-9),pos+Vector2(8,7)]),Color("#242a27"))
 	else:
-		draw_rect(Rect2(pos-Vector2(8,5),Vector2(16,12)),Color("#273331"))
-		for dx in [-7,0,7]:
-			draw_rect(Rect2(pos+Vector2(dx-2,-9),Vector2(4,5)),Color("#273331"))
+		# Distinct original silhouettes identify settlement types on the map.
+		var ink:=Color("#273331")
+		match Campaign.entry(id).kind:
+			"Крепость":
+				draw_rect(Rect2(pos+Vector2(-9,-4),Vector2(18,13)),ink)
+				for dx in [-7,0,7]: draw_rect(Rect2(pos+Vector2(dx-2,-9),Vector2(4,5)),ink)
+			"Порт":
+				draw_line(pos+Vector2(0,-10),pos+Vector2(0,5),ink,2.0,true)
+				draw_colored_polygon(PackedVector2Array([pos+Vector2(-1,-9),pos+Vector2(-9,2),pos+Vector2(-1,2)]),ink)
+				draw_colored_polygon(PackedVector2Array([pos+Vector2(-11,5),pos+Vector2(10,5),pos+Vector2(5,10),pos+Vector2(-6,10)]),ink)
+			"Город":
+				for dx in [-6,6]:
+					draw_rect(Rect2(pos+Vector2(dx-3,-1),Vector2(6,10)),ink)
+					draw_colored_polygon(PackedVector2Array([pos+Vector2(dx-5,-1),pos+Vector2(dx,-9),pos+Vector2(dx+5,-1)]),ink)
+			_:
+				draw_rect(Rect2(pos+Vector2(-7,-1),Vector2(14,10)),ink)
+				draw_colored_polygon(PackedVector2Array([pos+Vector2(-10,-1),pos+Vector2(0,-10),pos+Vector2(10,-1)]),ink)
 	var width := font.get_string_size(title,HORIZONTAL_ALIGNMENT_LEFT,-1,15).x
 	draw_rect(Rect2(pos+Vector2(-width*.5-5,20),Vector2(width+10,22)),Color(0.06,0.09,0.1,.88))
 	draw_string(font,pos+Vector2(-width*.5,36),title,HORIZONTAL_ALIGNMENT_LEFT,-1,15,Color("#f2e8d2"))

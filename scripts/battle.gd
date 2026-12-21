@@ -9,6 +9,10 @@ var camera: Camera3D
 var hud: CanvasLayer
 var info: Label
 var orders: Label
+var lesson: Label
+var lesson_mask := 0
+var move_knob: Panel
+var sun_light: DirectionalLight3D
 var order: String = "В атаку"
 var attacking: bool = false
 var guarding: bool = false
@@ -38,6 +42,8 @@ var terrain_name := "Тихий лес"
 var rng := RandomNumberGenerator.new()
 var mats: Dictionary = {}
 var box_meshes: Dictionary = {}
+var shared_meshes: Dictionary = {}
+var mount_legs: Array[Node3D] = []
 
 func setup(data: Dictionary) -> void:
 	config = data.duplicate(true)
@@ -130,7 +136,8 @@ func _environment() -> void:
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-48,-35,0)
 	sun.light_energy = 1.15
-	sun.shadow_enabled = true
+	sun.shadow_enabled = Preferences.values.shadows
+	sun_light = sun
 	add_child(sun)
 	_box(self,Vector3(88,.2,88),Vector3(0,-.12,0),ground)
 	for i in range(trees):
@@ -159,33 +166,63 @@ func _soldier(p: Vector3, team: int, is_hero: bool, health: int = 65, role: Stri
 	elif not is_hero and role == "swordsman": cloth = cloth.darkened(.22)
 	elif role == "archer": cloth = cloth.lerp(Color("#758754"),.6)
 	if is_hero: cloth=Color("#b69c58")
-	var body := CapsuleMesh.new()
-	body.radius=.34
-	body.height=1.15
-	_mesh(root,body,Vector3(0,1.0,0),cloth)
-	var head := SphereMesh.new()
-	head.radius=.22
-	head.height=.44
-	head.radial_segments=8
-	head.rings=4
-	_mesh(root,head,Vector3(0,1.76,0),Color("#cba78a"))
-	var helmet := CylinderMesh.new()
-	helmet.top_radius=.15
-	helmet.bottom_radius=.25
-	helmet.height=.22
-	helmet.radial_segments=8
-	_mesh(root,helmet,Vector3(0,1.89,0),Color("#858c91"))
+	# Reuse curved meshes across all fighters; articulated pivots remain per actor.
+	if not shared_meshes.has("body"):
+		var body := CapsuleMesh.new()
+		body.radius=.34
+		body.height=1.15
+		body.radial_segments=8
+		body.rings=4
+		shared_meshes.body=body
+		var head := SphereMesh.new()
+		head.radius=.22
+		head.height=.44
+		head.radial_segments=8
+		head.rings=4
+		shared_meshes.head=head
+		var helmet := CylinderMesh.new()
+		helmet.top_radius=.15
+		helmet.bottom_radius=.25
+		helmet.height=.22
+		helmet.radial_segments=8
+		shared_meshes.helmet=helmet
+	_mesh(root,shared_meshes.body,Vector3(0,1.0,0),cloth)
+	_mesh(root,shared_meshes.head,Vector3(0,1.76,0),Color("#cba78a"))
+	var metal := Color("#858c91") if role!="archer" else Color("#675e4d")
+	_mesh(root,shared_meshes.helmet,Vector3(0,1.89,0),metal)
+	_box(root,Vector3(.58,.14,.53),Vector3(0,.68,0),Color("#4c3b2b"))
+	if is_hero or role=="swordsman":
+		_box(root,Vector3(.59,.62,.13),Vector3(0,1.18,-.21),metal)
+		_box(root,Vector3(.14,.26,.08),Vector3(0,1.77,-.22),metal)
+		if is_hero: _box(root,Vector3(.64,.87,.10),Vector3(0,1.15,.33),Color("#784d37"))
+	var legs: Array[Node3D]=[]
+	var arms: Array[Node3D]=[]
 	for side in [-1,1]:
-		_box(root,Vector3(.23,.64,.26),Vector3(side*.19,.39,0),Color("#3a3b36"))
+		var leg := Node3D.new()
+		root.add_child(leg)
+		leg.position=Vector3(side*.19,.73,0)
+		_box(leg,Vector3(.22,.57,.24),Vector3(0,-.28,0),Color("#3a3b36"))
+		_box(leg,Vector3(.25,.18,.38),Vector3(0,-.62,-.06),Color("#4d392f"))
+		legs.append(leg)
+		var arm := Node3D.new()
+		root.add_child(arm)
+		arm.position=Vector3(side*.39,1.42,0)
+		_box(arm,Vector3(.24,.45,.26),Vector3(0,-.16,0),cloth.darkened(.13))
+		_box(arm,Vector3(.19,.28,.20),Vector3(0,-.44,-.06),metal if role=="swordsman" or is_hero else Color("#75583e"))
+		arms.append(arm)
 	var blade := _box(root,Vector3(.10,.99,.10),Vector3(.54,.91,-.17),Color("#c8c9bd"))
+	var shield: MeshInstance3D
 	blade.rotation_degrees.z=-19
 	if role == "spearman":
 		blade.scale.y=2.15
 		blade.position.y=1.35
 		blade.material_override=_material(Color("#947551"))
 		_box(blade,Vector3(.14,.16,.13),Vector3(0,.52,0),Color("#c8c9bd"))
-	else:
-		_box(root,Vector3(.54,.65,.13),Vector3(-.48,1,-.28),Color("#715a42"))
+	elif role!="archer":
+		shield=_box(root,Vector3(.54,.65,.13),Vector3(-.48,1,-.28),Color("#715a42"))
+		_box(shield,Vector3(.12,.59,.05),Vector3(0,0,-.09),metal)
+		_box(shield,Vector3(.49,.10,.05),Vector3(0,.17,-.09),metal)
+		_box(blade,Vector3(.29,.09,.13),Vector3(0,-.39,0),Color("#62503b"))
 	var bow := Node3D.new()
 	root.add_child(bow)
 	bow.position=Vector3(.51,1.05,-.28)
@@ -199,7 +236,7 @@ func _soldier(p: Vector3, team: int, is_hero: bool, health: int = 65, role: Stri
 	blade.visible=role!="archer"
 	var stats: Dictionary = PARTY.ROLES[role]
 	var actor := {"node":root,"team":team,"hero":is_hero,"hp":health,"cooldown":rng.randf_range(.1,.45),"blade":blade,"swing":0.0,
-		"id":member_id,"role":role,"damage":int(config.get("hero_damage",36)) if is_hero else int(stats.damage),
+		"id":member_id,"role":role,"legs":legs,"arms":arms,"shield":shield,"last_pose":p,"stride":absf(p.x)*.4,"damage":int(config.get("hero_damage",36)) if is_hero else int(stats.damage),
 		"armor":int(config.get("hero_armor",0)) if is_hero else int(stats.armor),
 		"bow":bow,"arrows":20 if is_hero and config.get("bow",false) else (16 if role=="archer" else 0),
 		"slot":actors.size()-1 if team==0 else -1,
@@ -225,6 +262,15 @@ func _make_hud() -> void:
 	orders.add_theme_font_size_override("font_size",19)
 	orders.add_theme_constant_override("outline_size",6)
 	ui.add_child(orders)
+	lesson = Label.new()
+	lesson.position=Vector2(24,86)
+	lesson.add_theme_font_size_override("font_size",18)
+	lesson.add_theme_constant_override("outline_size",6)
+	lesson.add_theme_color_override("font_color",Color("#f8dda0"))
+	lesson.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	ui.add_child(lesson)
+	lesson.visible=Preferences.values.hints
+	_update_lesson(Vector2.ZERO,false,false)
 	move_panel = Panel.new()
 	ui.add_child(move_panel)
 	move_panel.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
@@ -247,6 +293,17 @@ func _make_hud() -> void:
 	move_panel.add_child(mark)
 	mark.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mark.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	move_knob=Panel.new()
+	move_panel.add_child(move_knob)
+	move_knob.size=Vector2(44,44)
+	move_knob.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	var knob_style:=StyleBoxFlat.new()
+	knob_style.bg_color=Color("#bfa574b3")
+	knob_style.border_color=Color("#e6d5aa")
+	knob_style.set_border_width_all(2)
+	knob_style.set_corner_radius_all(22)
+	move_knob.add_theme_stylebox_override("panel",knob_style)
+	move_knob.position=Vector2(66,54)
 	attack_button=_hud_button(ui,"УДАР",Vector2(-158,-100),Vector2(-24,-24))
 	guard_button=_hud_button(ui,"ЩИТ",Vector2(-302,-100),Vector2(-170,-24))
 	command_button=_hud_button(ui,"ПРИКАЗ",Vector2(-214,-176),Vector2(-24,-110))
@@ -278,6 +335,8 @@ func _hud_button(parent: Control, title: String, start: Vector2, end: Vector2) -
 func _toggle_order() -> void:
 	order=ORDERS[(ORDERS.find(order)+1)%ORDERS.size()]
 	hold_anchor=hero.node.position
+	lesson_mask |= 8
+	Soundscape.cue("order")
 
 func _toggle_weapon() -> void:
 	if not config.get("bow",false): return
@@ -299,9 +358,16 @@ func _make_mount() -> void:
 	_box(mount_mesh,Vector3(.83,.20,.75),Vector3(0,1.60,.14),Color("#3d342d"))
 	for x in [-.27,.27]:
 		for z in [-.64,.64]:
-			_box(mount_mesh,Vector3(.21,1.1,.23),Vector3(x,.55,z),hide_color.darkened(.13))
+			var leg := Node3D.new()
+			mount_mesh.add_child(leg)
+			leg.position=Vector3(x,1.1,z)
+			_box(leg,Vector3(.21,.98,.23),Vector3(0,-.49,0),hide_color.darkened(.13))
+			_box(leg,Vector3(.23,.18,.25),Vector3(0,-1.0,0),Color("#302c29"))
+			mount_legs.append(leg)
 		_box(mount_mesh,Vector3(.12,.25,.12),Vector3(x*.6,2.42,-.8),hide_color)
 	_box(mount_mesh,Vector3(.16,.88,.17),Vector3(0,.96,1.02),Color("#302c29"))
+	_box(mount_mesh,Vector3(.15,1.0,.38),Vector3(0,1.78,-.49),Color("#302c29"))
+	_box(mount_mesh,Vector3(.48,.16,.13),Vector3(0,2.1,-1.36),Color("#302c29"))
 	mount_mesh.hide()
 
 func _toggle_mount() -> void:
@@ -397,6 +463,7 @@ func _strike(actor: Dictionary, target: Dictionary, damage: int) -> void:
 	var distance: float=actor.node.position.distance_to(target.node.position)
 	if actor.hp<=0 or distance>float(actor.reach):
 		return
+	if actor.hero: Soundscape.cue("strike")
 	_hurt(target,damage)
 	actor.cooldown=.78 if actor.hero else 1.1
 	actor.swing=.25
@@ -405,6 +472,7 @@ func _hurt(target: Dictionary, damage: int) -> void:
 	damage=maxi(1,damage-int(target.armor))
 	if target.hero and (guarding or Input.is_physical_key_pressed(KEY_SHIFT)):
 		damage=maxi(1,damage/4)
+		Soundscape.cue("guard")
 	target.hp=maxi(0,int(target.hp)-damage)
 	if target.hp==0: target.node.hide()
 
@@ -419,6 +487,7 @@ func _shoot(actor: Dictionary, target: Dictionary) -> bool:
 	if distance>ARROW_RANGE or not _clear_shot(start,end): return false
 	actor.node.rotation.y=atan2(start.x-end.x,start.z-end.z)
 	actor.arrows-=1
+	if actor.hero: Soundscape.cue("bow")
 	actor.cooldown=1.05 if actor.hero else 1.45
 	actor.swing=.18
 	var shaft := _box(self,Vector3(.055,.055,.65),start+Vector3(0,1.4+(1.27 if actor.hero and mounted else 0.0),0),Color("#f0d7a4"))
@@ -467,12 +536,47 @@ func _hero_attack() -> void:
 func _special_ai(_actor: Dictionary, _delta: float) -> bool:
 	return false
 
+func _update_lesson(input_dir: Vector2, block: bool, attack: bool) -> void:
+	if input_dir.length()>.15: lesson_mask |= 1
+	if block: lesson_mask |= 2
+	if attack: lesson_mask |= 4
+	if not is_instance_valid(lesson) or not lesson.visible: return
+	if not (lesson_mask & 1): lesson.text="Движение: удерживайте и смещайте палец на левом джойстике."
+	elif not (lesson_mask & 2): lesson.text="Щит: удерживайте для защиты, можно двигаться одновременно."
+	elif not (lesson_mask & 4): lesson.text="Удар: приблизьтесь к противнику и удерживайте кнопку."
+	elif not (lesson_mask & 8): lesson.text="Приказ: коснитесь кнопки, чтобы сменить построение."
+	else: lesson.hide()
+
+func _pose(actor: Dictionary, delta: float, block: bool) -> void:
+	var position: Vector3=actor.node.position
+	var moved: float=position.distance_to(actor.last_pose)
+	actor.last_pose=position
+	actor.stride=fmod(float(actor.stride)+moved*4.5,TAU)
+	var gait: float=sin(actor.stride)*.65 if moved>.001 else 0.0
+	var riding: bool=actor.hero and mounted
+	for index in range(2):
+		var leg: Node3D=actor.legs[index]
+		leg.rotation.x=lerpf(leg.rotation.x,-.55 if riding else gait*(-1 if index==0 else 1),minf(1,delta*15))
+		var arm: Node3D=actor.arms[index]
+		var target: float=-1.05 if index==0 and block else (-float(actor.swing)*4.0 if index==1 and actor.swing>0 else -gait*.55*(-1 if index==0 else 1))
+		arm.rotation.x=lerpf(arm.rotation.x,target,minf(1,delta*18))
+	actor.blade.rotation.x=-actor.swing*5.0
+	if is_instance_valid(actor.shield):
+		actor.shield.rotation.x=-.5 if block else 0.0
+		actor.shield.rotation.z=.25 if block else 0.0
+	if riding:
+		for index in range(mount_legs.size()):
+			var leg: Node3D=mount_legs[index]
+			leg.rotation.x=lerpf(leg.rotation.x,gait*(-1 if index in [0,3] else 1),minf(1,delta*15))
+
 func _physics_process(delta: float) -> void:
 	if ended or hero.is_empty():
 		return
 	var keys := Vector2(float(Input.is_physical_key_pressed(KEY_D))-float(Input.is_physical_key_pressed(KEY_A)),float(Input.is_physical_key_pressed(KEY_S))-float(Input.is_physical_key_pressed(KEY_W)))
 	var input_dir: Vector2=(direction+keys).limit_length(1)
 	var block: bool=guarding or Input.is_physical_key_pressed(KEY_SHIFT)
+	_update_lesson(input_dir,block,attacking or Input.is_physical_key_pressed(KEY_SPACE))
+	move_knob.position=move_panel.size*.5-move_knob.size*.5+input_dir*48
 	var speed: float=8.6 if mounted else 6.0
 	if block: speed*=.38
 	charging=mounted and not block and input_dir.length()>.65
@@ -484,7 +588,6 @@ func _physics_process(delta: float) -> void:
 		if actor.hp<=0: continue
 		actor.cooldown=maxf(0,actor.cooldown-delta)
 		actor.swing=maxf(0,actor.swing-delta)
-		actor.blade.rotation.x=-actor.swing*5.0
 		if actor.hero: continue
 		if _special_ai(actor,delta): continue
 		var target := _nearest(actor,1-int(actor.team))
@@ -514,6 +617,7 @@ func _physics_process(delta: float) -> void:
 	var allies: int=0
 	for actor in actors:
 		if actor.hp<=0: continue
+		_pose(actor,delta,actor.hero and block)
 		if actor.team==1: enemies+=1
 		elif not actor.hero: allies+=1
 	info.text="Здоровье %d    Союзники %d    Противники %d" % [hero.hp,allies,enemies]

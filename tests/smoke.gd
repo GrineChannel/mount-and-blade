@@ -385,7 +385,77 @@ func tactics_trial(c: Node) -> void:
 	scene.free()
 	DirAccess.remove_absolute("user://crown_tactics.json")
 
+func presentation_trial(c: Node) -> void:
+	var prefs: Node=root.get_node("Preferences")
+	var sound: Node=root.get_node("Soundscape")
+	var path := "user://crown_prefs_test.cfg"
+	var save := "user://crown_guide_test.json"
+	prefs.values=prefs.DEFAULTS.duplicate()
+	prefs.apply()
+	check(prefs.set_value("fps",30,path) and Engine.max_fps==30,"frame cap applies immediately")
+	check(prefs.set_value("shadows",false,path) and prefs.set_value("music",0,path) and prefs.set_value("effects",25,path) and prefs.set_value("hints",false,path),"device options persist separately")
+	check(not prefs.set_value("fps",1000,path) and not prefs.set_value("music",-5,path) and prefs.values.fps==30,"invalid options do not mutate preferences")
+	check(not prefs.set_value("fps",60,"user://nonexistent_dir/prefs.cfg") and prefs.values.fps==30,"settings write failure rolls back value")
+	prefs.values=prefs.DEFAULTS.duplicate()
+	prefs.apply()
+	check(prefs.load_from(path) and prefs.values=={"fps":30,"shadows":false,"music":0,"effects":25,"hints":false} and Engine.max_fps==30,"reload settings from disk")
+	var config:=ConfigFile.new()
+	config.set_value("device","fps","bad")
+	config.save(path)
+	check(not prefs.load_from(path) and prefs.values.fps==30,"malformed settings rejected without mutation")
+	var tune: AudioStreamWAV=sound.make_music(false)
+	var march: AudioStreamWAV=sound.make_music(true)
+	var hit: AudioStreamWAV=sound.make_cue("strike")
+	check(tune.mix_rate==22050 and tune.loop_mode==AudioStreamWAV.LOOP_FORWARD and tune.loop_end==tune.data.size()/2 and tune.data.size()>300000,"offline synthesized looping original melody")
+	check(march.data.size()<tune.data.size() and march.data!=tune.data and hit.loop_mode==AudioStreamWAV.LOOP_DISABLED and hit.data.size()>5000,"battle motif and one-shot cues have distinct PCM")
+	check(sound.make_music(false).data==tune.data and sound.make_cue("bow").data!=hit.data,"deterministic audio synthesis and distinct effects")
+	c.reset()
+	check(c.guide_count()==0 and not prefs.values.hints,"new campaign resets tutoring but preserves device settings")
+	c.gold=0
+	check(not c.recruit() and not c.trade(true) and c.guide_count()==0,"failed actions never advance guide")
+	c.gold=260
+	check(c.trade(true) and c.recruit() and c.take_contract("camp_a") and c.guide_count()==3,"guide records successful purchases, recruitment and contract")
+	check(c.travel("camp_a") and c.guide_count()==4,"guide records travel")
+	var battle_data: Dictionary=c.start_battle()
+	var scene: Node=load("res://scripts/battle.gd").new()
+	scene.setup(battle_data)
+	root.add_child(scene)
+	scene.set_physics_process(false)
+	check(not scene.sun_light.shadow_enabled and not scene.lesson.visible,"settings actually affect field shadows and hint visibility")
+	scene.direction=Vector2(1,0)
+	scene.guarding=true
+	scene._physics_process(.1)
+	check(absf(scene.hero.legs[0].rotation.x)>0.01 and is_equal_approx(scene.hero.shield.rotation.x,-.5),"walking and guarding animate articulated limbs")
+	scene.free()
+	check(c.finish_battle(battle_data.id,false,outcomes(battle_data,60),20) and c.guide_count()==4,"loss does not mark victory milestone")
+	c.hp=100
+	c.travel("camp_a")
+	battle_data=c.start_battle()
+	check(c.finish_battle(battle_data.id,true,outcomes(battle_data,60),80) and c.guide_count()==5,"guide records successful victory only")
+	check(c.travel("vel") and c.claim_contract("camp_a") and c.guide_count()==6 and c.guide_mask==c.GUIDE_ALL,"guide completes through real contract cycle")
+	check(c.save_to(save),"guide progress saved in v6")
+	var snapshot: Dictionary=JSON.parse_string(FileAccess.get_file_as_string(save))
+	c.reset()
+	check(c.load_from(save) and c.guide_count()==6 and not prefs.values.hints,"v6 guide roundtrip independent from preferences")
+	var prior_gold: int=c.gold
+	snapshot.guide=64
+	write_json(save,snapshot)
+	check(not c.load_from(save) and c.guide_count()==6 and c.gold==prior_gold,"invalid guide bitmask rejected transactionally")
+	snapshot.guide=2.5
+	write_json(save,snapshot)
+	check(not c.load_from(save) and c.guide_count()==6,"fractional guide value rejected")
+	snapshot.version=5
+	snapshot.erase("guide")
+	write_json(save,snapshot)
+	check(c.load_from(save) and bool(c.guide_mask & 32) and bool(c.guide_mask & 16) and not bool(c.guide_mask & 2),"v5 migrates durable lesson evidence without inventing a purchase")
+	prefs.values=prefs.DEFAULTS.duplicate()
+	prefs.apply()
+	c.reset()
+	DirAccess.remove_absolute(path)
+	DirAccess.remove_absolute(save)
+
 func run() -> void:
+	root.size=Vector2i(1280,720)
 	check(ProjectSettings.get_setting("rendering/textures/vram_compression/import_etc2_astc",false), "Android texture import enabled")
 	var c: Node = root.get_node("Campaign")
 	c.reset()
@@ -419,7 +489,7 @@ func run() -> void:
 	check(c.party.members[1].xp==20 and c.hero_xp==84,"soldier and hero experience")
 	check(c.save_to("user://crown_smoke.json"),"save")
 	c.reset()
-	check(c.load_from("user://crown_smoke.json") and c.gold==reward and c.troops==6 and c.party.ready_count()==5 and c.gear.has("steel") and c.contracts.camp_a=="active","version 5 save roundtrip")
+	check(c.load_from("user://crown_smoke.json") and c.gold==reward and c.troops==6 and c.party.ready_count()==5 and c.gear.has("steel") and c.contracts.camp_a=="active","version 6 save roundtrip")
 	check(c.save_to("user://crown_smoke.json"),"replace save")
 	var corrupt := FileAccess.open("user://crown_smoke_bad.json",FileAccess.WRITE)
 	corrupt.store_string("{invalid")
@@ -450,6 +520,7 @@ func run() -> void:
 	realm_trial(c)
 	clan_trial(c)
 	tactics_trial(c)
+	presentation_trial(c)
 	c.reset()
 	var main: Control=load("res://main.tscn").instantiate()
 	main.autosave_path = "user://crown_smoke_autosave.json"
@@ -458,12 +529,45 @@ func run() -> void:
 	main.show_campaign()
 	await process_frame
 	check(is_instance_valid(main.map) and main.status.text.contains("День"),"campaign interface instantiated")
+	check(main.map.size.x>=650 and main.tip.get_global_rect().end.y<=720 and main.status.get_global_rect().end.x<=1280,"landscape 1280x720 layout preserves map and footer")
+	var menu_button: Button
+	for control in main.status.get_parent().get_children():
+		if control is Button and control.text=="Меню": menu_button=control
+	check(is_instance_valid(menu_button) and menu_button.get_global_rect().end.x<=1280,"campaign menu button stays within viewport")
+	if is_instance_valid(menu_button): menu_button.pressed.emit()
+	await process_frame
+	check(FileAccess.file_exists(main.autosave_path) and not is_instance_valid(main.status),"leaving campaign autosaves to the active path")
+	main.show_campaign()
+	await process_frame
 	main.page="party"
 	main.refresh()
 	check(main.heading.text=="Ваш отряд" and main.actions.get_child_count()>=7,"party menu implemented")
 	main.page="tasks"
 	main.refresh()
-	check(main.heading.text=="Договоры" and main.actions.get_child_count()==6,"contracts menu implemented")
+	var contract_buttons:=0
+	var guide_visible:=false
+	for control in main.actions.get_children():
+		if control is Button and control.text=="Принять договор": contract_buttons+=1
+		if control is Label and control.text.begins_with("Путь капитана"): guide_visible=true
+	check(main.heading.text=="Договоры" and contract_buttons==3 and guide_visible and main.tip.text.contains("Обучение"),"contract buttons and captain guide available")
+	main._campaign_settings()
+	await process_frame
+	var settings_column: VBoxContainer=main.screen.get_child(1).get_child(0)
+	var toggles: Array[CheckButton]=[]
+	var back: Button
+	for control in settings_column.get_children():
+		if control is CheckButton: toggles.append(control)
+		if control is Button and control.text=="Назад": back=control
+	check(toggles.size()==2 and is_instance_valid(back),"touch settings have options and return button")
+	check(settings_column.get_global_rect().end.y<=720 and settings_column.get_global_rect().end.x<=1280 and back.size.y>=44,"settings controls fit landscape viewport with touch target")
+	if toggles.size()==2:
+		toggles[1].button_pressed=false
+		check(not root.get_node("Preferences").values.hints,"touch toggle actually saves hint preference")
+	if is_instance_valid(back): back.pressed.emit()
+	await process_frame
+	check(main.page=="tasks" and main.selected_id=="vel" and main.actions.get_child_count()==6 and not main.tip.text.contains("Обучение"),"settings return to same campaign selection with disabled hints")
+	root.get_node("Preferences").set_value("hints",true)
+	main.refresh()
 	main.page="realm"
 	main.refresh()
 	check(main.heading.text=="Хроника Эйрвальда" and main.actions.get_child_count()>=19,"realm tab displays diplomacy and mobile units")
@@ -485,6 +589,30 @@ func run() -> void:
 	check(b.actors[1].role=="spearman" and b.actors[1].reach>2.0 and b.actors[2].armor==3 and b.hero.armor==4,"classes and armor used by combat")
 	for i in range(10): await physics_frame
 	check(b.hero.hp==100 and is_instance_valid(b.camera),"battle ticks and camera")
+	check(b.lesson.visible and b.sun_light.shadow_enabled,"battle help and enabled shadows use settings")
+	var press:=InputEventScreenTouch.new()
+	press.index=1
+	press.pressed=true
+	press.position=b.move_panel.get_global_rect().get_center()+Vector2(48,0)
+	b._input(press)
+	var guard:=InputEventScreenTouch.new()
+	guard.index=2
+	guard.pressed=true
+	guard.position=b.guard_button.get_global_rect().get_center()
+	b._input(guard)
+	b._physics_process(.05)
+	check(b.touch_move==1 and b.touch_guard==2 and b.direction.x>.5 and b.lesson_mask&3==3 and b.move_knob.position.x>66,"multi-touch movement and shield update visual joystick and lessons")
+	var release:=InputEventScreenTouch.new()
+	release.index=2
+	release.pressed=false
+	b._input(release)
+	release.index=1
+	b._input(release)
+	check(b.direction==Vector2.ZERO and not b.guarding,"touch release clears held controls")
+	b._update_lesson(Vector2.ZERO,false,true)
+	b._toggle_order()
+	b._update_lesson(Vector2.ZERO,false,false)
+	check(not b.lesson.visible and b.lesson_mask==15,"battle help completes without blocking controls")
 	# Check actual damage, armor and reach with a deterministic close-range encounter.
 	var spear: Dictionary=b.actors[1]
 	var enemy: Dictionary=b.actors[5]
@@ -580,6 +708,7 @@ func run() -> void:
 		var fort: Node=main.battle
 		fort.set_physics_process(false)
 		check(fort.scene_file_path=="res://siege.tscn" and fort.gate_hp==130 and not fort.breached,"distinct siege scene and closed gate")
+		check(fort.config.architecture=="north" and fort.config.banner==c.FACTIONS.north.color and fort.sun_light.shadow_enabled,"siege visual style follows defending faction and settings")
 		var hero_start: Vector3=fort.hero.node.position
 		fort.hero.node.position=Vector3(0,0,-3.9)
 		fort._movement(fort.hero,Vector3(0,0,-1),1.0,6.0)

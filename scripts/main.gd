@@ -9,6 +9,7 @@ var heading: Label
 var details: Label
 var actions: VBoxContainer
 var journal: Label
+var tip: Label
 var selected_id: String
 var page: String = "town"
 var map: Control
@@ -50,6 +51,7 @@ func _screen() -> void:
 	details = null
 	actions = null
 	journal = null
+	tip = null
 	if is_instance_valid(screen):
 		remove_child(screen)
 		screen.queue_free()
@@ -80,6 +82,7 @@ func _button(parent: Node, value: String, callback: Callable, disabled: bool = f
 	return btn
 
 func show_menu() -> void:
+	Soundscape.set_battle(false)
 	_screen()
 	var center := CenterContainer.new()
 	screen.add_child(center)
@@ -95,10 +98,71 @@ func show_menu() -> void:
 	_label(column,"Средневековая RPG-стратегия  •  Эйрвальд",20).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_button(column,"Новая кампания",func(): Campaign.reset(); show_campaign())
 	_button(column,"Продолжить",func():
-		if Campaign.load_from(): show_campaign()
-		else: message = "Сохранение недоступно."; show_menu(), not FileAccess.file_exists(Campaign.SAVE_PATH))
+		if Campaign.load_from(autosave_path): show_campaign()
+		else: message = "Сохранение недоступно."; show_menu(), not FileAccess.file_exists(autosave_path))
+	_button(column,"Настройки",func(): show_settings(show_menu))
 	_label(column,message,18).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_label(column,"Версия 0.5.0  /  разработка",16).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_label(column,"Версия 0.6.0  /  разработка",16).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+func show_settings(return_to: Callable) -> void:
+	_screen()
+	var center := CenterContainer.new()
+	screen.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var column := VBoxContainer.new()
+	column.custom_minimum_size.x = 560
+	column.add_theme_constant_override("separation",10)
+	center.add_child(column)
+	_label(column,"Настройки",36)
+	_label(column,"Хранятся на устройстве отдельно от кампании.",18)
+	var feedback := _label(column,"",17)
+	for pair in [["fps","Лимит кадров",[30,60]],["music","Музыка, %",[0,25,50,75,100]],["effects","Эффекты, %",[0,25,50,75,100]]]:
+		var key: String = pair[0]
+		var choices: Array = pair[2]
+		var row := HBoxContainer.new()
+		column.add_child(row)
+		_label(row,pair[1]).size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		var option := OptionButton.new()
+		option.custom_minimum_size=Vector2(145,48)
+		row.add_child(option)
+		for value in choices: option.add_item(str(value),value)
+		option.select(choices.find(Preferences.values[key]))
+		option.item_selected.connect(func(index: int):
+			if Preferences.set_value(key,choices[index]): feedback.text="Сохранено."
+			else:
+				option.select(choices.find(Preferences.values[key]))
+				feedback.text="Не удалось сохранить настройку.")
+	for pair in [["shadows","Тени в бою"],["hints","Подсказки обучения"]]:
+		var key: String=pair[0]
+		var toggle := CheckButton.new()
+		toggle.text=pair[1]
+		toggle.custom_minimum_size.y=48
+		toggle.button_pressed=Preferences.values[key]
+		column.add_child(toggle)
+		toggle.toggled.connect(func(enabled: bool):
+			if Preferences.set_value(key,enabled): feedback.text="Сохранено."
+			else:
+				toggle.set_pressed_no_signal(Preferences.values[key])
+				feedback.text="Не удалось сохранить настройку.")
+	_button(column,"Назад",return_to)
+
+func _leave_campaign() -> void:
+	if Campaign.save_to(autosave_path):
+		message="Кампания сохранена."
+		show_menu()
+	else:
+		message="Не удалось сохранить кампанию."
+		refresh()
+
+func _campaign_settings() -> void:
+	var reopen_page := page
+	var reopen_id := selected_id
+	show_settings(func():
+		show_campaign()
+		page=reopen_page
+		selected_id=reopen_id
+		map.focused=reopen_id
+		refresh())
 
 func show_campaign() -> void:
 	_screen()
@@ -116,8 +180,9 @@ func show_campaign() -> void:
 	layout.add_child(top)
 	status = _label(top,"",22)
 	status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_button(top,"Сохранить",func(): message="Кампания сохранена." if Campaign.save_to() else "Ошибка сохранения."; refresh())
-	_button(top,"Меню",show_menu)
+	_button(top,"Сохранить",func(): message="Кампания сохранена." if Campaign.save_to(autosave_path) else "Ошибка сохранения."; refresh())
+	_button(top,"Настройки",_campaign_settings)
+	_button(top,"Меню",_leave_campaign)
 	var content := HBoxContainer.new()
 	content.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	content.add_theme_constant_override("separation",12)
@@ -154,12 +219,14 @@ func show_campaign() -> void:
 	_label(panel,"ЖУРНАЛ ОТРЯДА",17).modulate = Color("#cebb87")
 	journal = _label(panel,"",17)
 	journal.custom_minimum_size.y = 95
-	_label(layout,"Коснитесь поселения или лагеря. Ромб — армия, квадрат — караван.",17).modulate=Color("#b0b9b3")
+	tip = _label(layout,"",17)
+	tip.modulate=Color("#d2c49c")
 	refresh()
 
 func refresh() -> void:
 	if not is_instance_valid(status):
 		return
+	tip.text = ("Обучение %d/6 · %s" % [Campaign.guide_count(),Campaign.guide_hint()]) if Preferences.values.hints else "Коснитесь поселения или лагеря. Ромб — армия, квадрат — караван."
 	status.text = "День %d  ·  Золото %d  ·  Еда %d  ·  Отряд %d/%d  ·  Слава %d" % [Campaign.day,Campaign.gold,Campaign.grain,Campaign.party.ready_count(),Campaign.troops,Campaign.renown]
 	var item: Dictionary = Campaign.entry(selected_id)
 	if item.is_empty():
@@ -209,10 +276,13 @@ func refresh() -> void:
 		if threat != "":
 			_button(actions,"Защитить поселение • %d врагов" % Campaign.realm.armies[threat].strength,start_battle)
 		if not allowed: _label(actions,"Местные торговцы и наставники отказываются обслуживать ваш отряд.",17)
-		_button(actions,"Нанять бойца   −%d" % item.recruit,func(): Campaign.recruit(),not allowed or Campaign.gold < item.recruit or Campaign.troops >= PARTY.MAX_SIZE or int(Campaign.recruit_stock.get(selected_id,0)) <= 0)
+		_button(actions,"Нанять бойца   −%d" % item.recruit,func():
+			if Campaign.recruit(): Soundscape.cue("trade"),not allowed or Campaign.gold < item.recruit or Campaign.troops >= PARTY.MAX_SIZE or int(Campaign.recruit_stock.get(selected_id,0)) <= 0)
 		var price: int = Campaign.price_at(selected_id)
-		_button(actions,"Купить 5 провианта   −%d" % (price*5),func(): Campaign.trade(true),not allowed or Campaign.gold < price*5 or Campaign.market[selected_id]<5)
-		_button(actions,"Продать 5 провианта   +%d" % (maxi(1,price-2)*5),func(): Campaign.trade(false),not allowed or Campaign.grain<5 or Campaign.market[selected_id]>55 or Campaign.realm.settlements[selected_id].treasury<maxi(1,price-2)*5)
+		_button(actions,"Купить 5 провианта   −%d" % (price*5),func():
+			if Campaign.trade(true): Soundscape.cue("trade"),not allowed or Campaign.gold < price*5 or Campaign.market[selected_id]<5)
+		_button(actions,"Продать 5 провианта   +%d" % (maxi(1,price-2)*5),func():
+			if Campaign.trade(false): Soundscape.cue("trade"),not allowed or Campaign.grain<5 or Campaign.market[selected_id]>55 or Campaign.realm.settlements[selected_id].treasury<maxi(1,price-2)*5)
 		_button(actions,"Отдохнуть   −12",func(): Campaign.rest(),not allowed or Campaign.gold<12)
 		_button(actions,"Передать гарнизону 10 еды",func(): Campaign.donate_supply(),not Campaign.can_donate_supply())
 		_button(actions,"Ждать один день",func(): Campaign.wait_day())
@@ -263,6 +333,13 @@ func _tasks_page() -> void:
 		else:
 			if Campaign.defeated.has(id): _label(actions,"Лагерь уже разгромлен",16)
 			else: _button(actions,"Принять договор",func(): Campaign.take_contract(id),not here)
+	if Preferences.values.hints:
+		_label(actions,"Путь капитана · %d/6" % Campaign.guide_count(),22)
+		for step in Campaign.GUIDE_STEPS:
+			var done: bool = bool(Campaign.guide_mask & int(step.bit))
+			var lesson := _label(actions,("✓ " if done else "○ ")+str(step.title),17)
+			lesson.modulate=Color("#9dbf9e") if done else Color("#e8d9b3")
+		_label(actions,Campaign.guide_hint(),17)
 
 func _realm_page() -> void:
 	heading.text = "Хроника Эйрвальда"
@@ -353,6 +430,7 @@ func _open_battle(info: Dictionary) -> void:
 	_screen()
 	# Canvas controls must not obscure the 3D viewport.
 	screen.hide()
+	Soundscape.set_battle(true)
 	battle = SIEGE.instantiate() if info.get("mode")=="siege" else BATTLE.new()
 	battle.setup(info)
 	battle.finished.connect(_battle_result)
@@ -362,6 +440,8 @@ func _battle_result(id: String, won: bool, results: Array, health: int) -> void:
 	if not Campaign.finish_battle(id,won,results,health):
 		return
 	battle.queue_free()
+	Soundscape.set_battle(false)
+	Soundscape.cue("victory" if won else "defeat")
 	message = "Победа в сражении!" if won else "Отряд потерпел поражение."
 	show_campaign()
 	if not Campaign.save_to(autosave_path):
