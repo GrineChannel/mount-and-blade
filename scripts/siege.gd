@@ -76,7 +76,13 @@ func _strike(actor: Dictionary, target: Dictionary, damage: int) -> void:
 		if (a.z>=WALL_Z)!=(b.z>=WALL_Z) and not (_can_cross(a.x) and _can_cross(b.x)): return
 	super._strike(actor,target,damage)
 
+func _clear_shot(from: Vector3, to: Vector3) -> bool:
+	if (from.z>=WALL_Z)==(to.z>=WALL_Z): return true
+	var ratio: float=(WALL_Z-from.z)/(to.z-from.z)
+	return _can_cross(lerpf(from.x,to.x,ratio))
+
 func _hero_attack() -> void:
+	if hero_bow and not breached: return
 	var pos: Vector3 = hero.node.position
 	if not breached:
 		if absf(pos.x)<OPENING+.3 and absf(pos.z-WALL_Z)<2.35 and hero.cooldown<=0:
@@ -93,8 +99,8 @@ func _special_ai(actor: Dictionary, delta: float) -> bool:
 		# Defenders wait behind the gate; allies approach the gate on attack order.
 		if actor.team==1: return true
 		if order!="В атаку":
-			var follow: Vector3=hero.node.position-pos
-			if follow.length()>3.8: _movement(actor,follow.normalized(),delta,actor.speed)
+			var follow: Vector3=_formation_goal(actor)-pos
+			if follow.length()>.7: _movement(actor,follow.normalized(),delta,actor.speed)
 			return true
 		var lane: float = clampf(pos.x,-3.3,3.3)
 		var goal := Vector3(lane,0,WALL_Z+1.2)
@@ -110,8 +116,9 @@ func _special_ai(actor: Dictionary, delta: float) -> bool:
 	var enemy: Vector3 = target.node.position
 	if actor.team==0 and order!="В атаку":
 		# A hold order crosses only to follow the hero, not to chase an enemy.
-		if (pos.z>=WALL_Z)==(hero.node.position.z>=WALL_Z): return false
-		enemy=hero.node.position
+		var goal: Vector3=_formation_goal(actor)
+		if (pos.z>=WALL_Z)==(goal.z>=WALL_Z): return false
+		enemy=goal
 	if (pos.z>=WALL_Z)==(enemy.z>=WALL_Z): return false
 	if _can_cross(pos.x) and _can_cross(enemy.x) and pos.distance_to(enemy)<=float(actor.reach) and (actor.team==1 or order=="В атаку"): return false
 	# Once breached, route troops across the wall through the opening instead of into stone.
@@ -125,4 +132,4 @@ func _special_ai(actor: Dictionary, delta: float) -> bool:
 func _physics_process(delta: float) -> void:
 	super._physics_process(delta)
 	if not ended and is_instance_valid(orders):
-		orders.text = "%s  ·  %s  ·  %s" % [config.get("town","Осада"),"Ворота %d/%d — разрушьте их!" % [gate_hp,gate_max] if not breached else "Пролом открыт — зачистите двор",order]
+		orders.text = "%s  ·  %s  ·  %s  ·  %s" % [config.get("town","Осада"),"Ворота %d/%d — разрушьте их мечом!" % [gate_hp,gate_max] if not breached else "Пролом открыт",order, "Лук: %d" % hero.arrows if hero_bow else "Меч"]

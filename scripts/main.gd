@@ -98,7 +98,7 @@ func show_menu() -> void:
 		if Campaign.load_from(): show_campaign()
 		else: message = "Сохранение недоступно."; show_menu(), not FileAccess.file_exists(Campaign.SAVE_PATH))
 	_label(column,message,18).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_label(column,"Версия 0.4.0  /  разработка",16).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_label(column,"Версия 0.5.0  /  разработка",16).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 
 func show_campaign() -> void:
 	_screen()
@@ -236,12 +236,13 @@ func _party_page() -> void:
 	var training: bool = Campaign.services_available() and Campaign.party.can_train() and Campaign.gold>=PARTY.TRAIN_PRICE
 	_button(actions,"Обучить мечника  −%d" % PARTY.TRAIN_PRICE,func(): Campaign.promote("swordsman"),not training)
 	_button(actions,"Обучить копейщика  −%d" % PARTY.TRAIN_PRICE,func(): Campaign.promote("spearman"),not training)
+	_button(actions,"Обучить лучника  −%d" % PARTY.TRAIN_PRICE,func(): Campaign.promote("archer"),not training)
 	_label(actions,"Для повышения: 20 опыта и обучение в поселении.",16)
 	for id in Campaign.GEAR:
 		var key: String = id
 		var item: Dictionary = Campaign.GEAR[id]
 		var bought: bool = Campaign.gear.has(key)
-		var description := "%s  ·  %s" % [item.name, "урон +" + str(item.damage) if item.damage>0 else "броня +" + str(item.armor)]
+		var description := "%s  ·  %s" % [item.name, item.get("description","урон +" + str(item.damage) if item.damage>0 else "броня +" + str(item.armor))]
 		_button(actions,description+(" · надето" if bought else "  −%d" % item.price),func(): Campaign.buy_gear(key),bought or not Campaign.services_available() or Campaign.gold<item.price)
 
 func _tasks_page() -> void:

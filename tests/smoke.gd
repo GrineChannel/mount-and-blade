@@ -212,6 +212,9 @@ func clan_trial(c: Node) -> void:
 	write_json("user://crown_smoke_bad.json",invalid)
 	check(not c.load_from("user://crown_smoke_bad.json") and c.clan.serialize()==clan_before,"invalid works rejected transactionally")
 	var legacy: Dictionary=saved.duplicate(true)
+	legacy.version=4
+	write_json("user://crown_smoke_legacy.json",legacy)
+	check(c.load_from("user://crown_smoke_legacy.json") and c.clan.serialize()==clan_before,"v4 migrates sworn clan and fief")
 	legacy.version=3
 	legacy.erase("clan")
 	write_json("user://crown_smoke_legacy.json",legacy)
@@ -251,6 +254,137 @@ func clan_trial(c: Node) -> void:
 	DirAccess.remove_absolute("user://crown_clan.json")
 	c.reset()
 
+func tactics_trial(c: Node) -> void:
+	c.reset()
+	c.gold=700
+	c.party.members[0].xp=20
+	check(c.promote("archer") and c.party.members[0].role=="archer" and c.party.wage()==6,"archer training consumes experience and increases wages")
+	check(c.buy_gear("bow") and c.buy_gear("horse") and c.gold==466 and not c.buy_gear("horse"),"bow and horse purchases cost gold only once")
+	check(c.save_to("user://crown_tactics.json"),"save tactical gear and archer")
+	c.reset()
+	check(c.load_from("user://crown_tactics.json") and c.gear.has("bow") and c.gear.has("horse") and c.party.members[0].role=="archer","tactical equipment and roles persist")
+	c.location="camp_b"
+	var data: Dictionary=c.start_battle()
+	check(data.bow and data.horse and data.terrain=="moor","field payload includes gear and terrain")
+	var scene: Node=load("res://scripts/battle.gd").new()
+	scene.setup(data)
+	root.add_child(scene)
+	scene.set_physics_process(false)
+	check(scene.mounted and scene.mount_mesh.visible and scene.hero.reach==2.65 and scene.terrain_name=="Пепельная пустошь","mount ready with field variant")
+	var rider_y: float=scene.hero.blade.position.y
+	scene._toggle_mount()
+	check(not scene.mounted and not scene.mount_mesh.visible and scene.hero.reach==2.05 and is_equal_approx(scene.hero.blade.position.y,rider_y-1.27),"dismount restores rider and reach")
+	scene.direction=Vector2(1,0)
+	var pos: Vector3=scene.hero.node.position
+	scene._physics_process(.1)
+	var foot: float=pos.distance_to(scene.hero.node.position)
+	scene._toggle_mount()
+	pos=scene.hero.node.position
+	scene._physics_process(.1)
+	check(pos.distance_to(scene.hero.node.position)>foot*1.3 and scene.charging,"mounted battlefield movement faster than walking")
+	scene.direction=Vector2.ZERO
+	scene._toggle_mount()
+	var enemy: Dictionary=scene._nearest(scene.hero,1)
+	var archer: Dictionary=scene.actors[1]
+	var infantry: Dictionary=scene.actors[2]
+	check(archer.role=="archer" and archer.arrows==16 and archer.formation.z>infantry.formation.z,"archer ammunition and rear formation")
+	scene._toggle_order()
+	var follow: Vector3=scene._formation_goal(infantry)
+	scene.hero.node.position.x+=2
+	check(scene.order=="Держать строй" and scene._formation_goal(infantry).is_equal_approx(follow+Vector3(2,0,0)),"follow formation moves with hero")
+	scene._toggle_order()
+	var hold: Vector3=scene._formation_goal(infantry)
+	scene.hero.node.position.x+=2
+	check(scene.order=="Стоять" and scene._formation_goal(infantry).is_equal_approx(hold),"hold formation stays at ordered position")
+	scene._toggle_order()
+	check(scene.order=="В атаку","orders cycle back to attack")
+	scene._toggle_weapon()
+	scene.hero.cooldown=0
+	enemy.node.position=scene.hero.node.position+Vector3(0,0,-17)
+	var old_hp: int=enemy.hp
+	check(scene.hero_bow and not scene._shoot(scene.hero,enemy) and scene.hero.arrows==20,"bow rejects out-of-range target without spending arrows")
+	enemy.node.position=scene.hero.node.position+Vector3(0,0,-10)
+	check(scene._shoot(scene.hero,enemy) and scene.hero.arrows==19 and scene.projectiles.size()==1 and enemy.hp==old_hp,"arrow has flight time and costs ammunition")
+	scene._advance_arrows(1.0)
+	check(enemy.hp<old_hp and scene.projectiles.is_empty(),"arriving arrow applies ranged damage")
+	old_hp=enemy.hp
+	scene.hero.cooldown=0
+	scene._shoot(scene.hero,enemy)
+	enemy.node.position.x+=3
+	scene._advance_arrows(1.0)
+	check(enemy.hp==old_hp,"moving out of arrow impact misses")
+	enemy.node.position=scene.hero.node.position+Vector3(0,0,-8)
+	scene.hero.arrows=1
+	scene.hero.cooldown=0
+	check(scene._shoot(scene.hero,enemy) and scene.hero.arrows==0 and not scene.hero_bow and scene.hero.blade.visible,"empty quiver automatically returns to melee")
+	scene._advance_arrows(1.0)
+	archer.node.position=enemy.node.position+Vector3(0,0,8)
+	archer.cooldown=0
+	archer.arrows=1
+	check(scene._shoot(archer,enemy) and archer.arrows==0 and archer.blade.visible and not archer.bow.visible,"NPC archer switches to melee on last arrow")
+	scene.free()
+	check(c.finish_battle(data.id,true,outcomes(data,60),90),"tactical battle resolves through campaign authority")
+	prepare_vassal(c)
+	c.gold=500
+	c.buy_gear("bow")
+	c.buy_gear("horse")
+	c.location="ard"
+	data=c.start_siege()
+	check(data.bow and not data.horse,"siege keeps bow but leaves horse outside")
+	var fort: Node=load("res://siege.tscn").instantiate()
+	fort.setup(data)
+	root.add_child(fort)
+	fort.set_physics_process(false)
+	check(not fort.mounted and not fort._clear_shot(Vector3(0,0,0),Vector3(0,0,-10)),"closed gate obstructs arrows")
+	fort._damage_gate(200)
+	check(fort._clear_shot(Vector3(0,0,0),Vector3(0,0,-10)) and not fort._clear_shot(Vector3(8,0,0),Vector3(8,0,-10)),"opened gate permits arrows only through opening")
+	fort.free()
+	c.finish_battle(data.id,false,outcomes(data,60),90)
+	# Whole mixed field battle using ordinary physics and actual campaign deployment.
+	c.reset()
+	c.gold=1200
+	c.buy_gear("bow")
+	c.buy_gear("horse")
+	c.buy_gear("steel")
+	c.buy_gear("mail")
+	for i in range(10):
+		c.party.add("archer" if i%2==0 else "swordsman")
+	c.location="camp_c"
+	data=c.start_battle()
+	scene=load("res://scripts/battle.gd").new()
+	scene.setup(data)
+	root.add_child(scene)
+	scene.set_physics_process(false)
+	scene._toggle_weapon()
+	var ticks: int=0
+	var fired: bool=false
+	var enemy_archers: int=0
+	for actor in scene.actors:
+		if actor.team==1 and actor.role=="archer": enemy_archers+=1
+	check(data.terrain=="coast" and enemy_archers>0,"coastal field includes ranged enemy troop class")
+	while not scene.ended and ticks<2400:
+		var target: Dictionary=scene._nearest(scene.hero,1)
+		if target.is_empty(): break
+		var off: Vector3=target.node.position-scene.hero.node.position
+		var distance: float=off.length()
+		if scene.hero_bow and distance<3.0: scene._toggle_weapon()
+		var desired: float=9.0 if scene.hero_bow else 1.8
+		scene.direction=Vector2(off.x,off.z).normalized() if distance>desired else Vector2.ZERO
+		scene.guarding=not scene.hero_bow and distance<4.0
+		scene.attacking=true
+		scene._physics_process(1.0/30.0)
+		fired=fired or scene.hero.arrows<20
+		ticks+=1
+	var results: Array=[]
+	var remaining: int=0
+	for actor in scene.actors:
+		if actor.team==0 and not actor.hero: results.append({"id":actor.id,"hp":actor.hp})
+		if actor.team==1 and actor.hp>0: remaining+=1
+	check(scene.ended and scene.hero.hp>0 and remaining==0 and fired,"mounted hero and mixed troops win normal field simulation with live arrows")
+	check(c.finish_battle(data.id,remaining==0,results,maxi(1,scene.hero.hp)) and c.defeated.has("camp_c"),"mixed battle records real roster results")
+	scene.free()
+	DirAccess.remove_absolute("user://crown_tactics.json")
+
 func run() -> void:
 	check(ProjectSettings.get_setting("rendering/textures/vram_compression/import_etc2_astc",false), "Android texture import enabled")
 	var c: Node = root.get_node("Campaign")
@@ -285,7 +419,7 @@ func run() -> void:
 	check(c.party.members[1].xp==20 and c.hero_xp==84,"soldier and hero experience")
 	check(c.save_to("user://crown_smoke.json"),"save")
 	c.reset()
-	check(c.load_from("user://crown_smoke.json") and c.gold==reward and c.troops==6 and c.party.ready_count()==5 and c.gear.has("steel") and c.contracts.camp_a=="active","version 4 save roundtrip")
+	check(c.load_from("user://crown_smoke.json") and c.gold==reward and c.troops==6 and c.party.ready_count()==5 and c.gear.has("steel") and c.contracts.camp_a=="active","version 5 save roundtrip")
 	check(c.save_to("user://crown_smoke.json"),"replace save")
 	var corrupt := FileAccess.open("user://crown_smoke_bad.json",FileAccess.WRITE)
 	corrupt.store_string("{invalid")
@@ -315,6 +449,8 @@ func run() -> void:
 	check(c.finish_battle("camp_a",false,outcomes(data),1) and c.troops==4 and c.location=="vel" and c.hero_xp==0,"defeat loses fallen soldier, returns to town")
 	realm_trial(c)
 	clan_trial(c)
+	tactics_trial(c)
+	c.reset()
 	var main: Control=load("res://main.tscn").instantiate()
 	main.autosave_path = "user://crown_smoke_autosave.json"
 	root.add_child(main)

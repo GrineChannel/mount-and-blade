@@ -3,7 +3,8 @@ extends RefCounted
 const ROLES = {
 	"levy": {"name":"Ополченец", "hp":65, "damage":13, "armor":0, "reach":1.85, "speed":3.3, "wage":1},
 	"swordsman": {"name":"Мечник", "hp":85, "damage":20, "armor":3, "reach":1.9, "speed":3.5, "wage":2},
-	"spearman": {"name":"Копейщик", "hp":82, "damage":18, "armor":2, "reach":2.7, "speed":3.1, "wage":2}
+	"spearman": {"name":"Копейщик", "hp":82, "damage":18, "armor":2, "reach":2.7, "speed":3.1, "wage":2},
+	"archer": {"name":"Лучник", "hp":60, "damage":11, "armor":0, "reach":1.8, "speed":3.3, "wage":2}
 }
 const MAX_SIZE = 40
 const TRAIN_XP = 20
@@ -59,7 +60,7 @@ func can_train() -> bool:
 	return false
 
 func train(role: String) -> bool:
-	if not ["swordsman","spearman"].has(role): return false
+	if not ["swordsman","spearman","archer"].has(role): return false
 	for m in members:
 		if m.role == "levy" and m.xp >= TRAIN_XP and m.wounds == 0:
 			m.role = role

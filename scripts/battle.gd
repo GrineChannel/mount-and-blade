@@ -22,17 +22,33 @@ var move_panel: Control
 var attack_button: Button
 var guard_button: Button
 var command_button: Button
-var aim := Vector3(0,0,-1)
+const ARROW_RANGE := 15.0
+const ARROW_SPEED := 24.0
+const ORDERS := ["В атаку","Держать строй","Стоять"]
+var projectiles: Array[Dictionary] = []
+var hero_bow: bool = false
+var mounted: bool = false
+var charging: bool = false
+var rider_meshes: Array[Node3D] = []
+var mount_mesh: Node3D
+var weapon_button: Button
+var mount_button: Button
+var hold_anchor := Vector3.ZERO
+var terrain_name := "Тихий лес"
 var rng := RandomNumberGenerator.new()
 var mats: Dictionary = {}
+var box_meshes: Dictionary = {}
 
 func setup(data: Dictionary) -> void:
 	config = data.duplicate(true)
 
 func _ready() -> void:
-	rng.seed = 78133
+	rng.seed = 78133 + str(config.get("terrain","forest")).hash()
 	_environment()
 	hero = _soldier(Vector3(0,0,9),0,true,int(config.get("hp",100)))
+	if config.get("horse",false) and config.get("mode","")!="siege":
+		_make_mount()
+		_toggle_mount()
 	var roster: Array = config.get("roster",[])
 	for i in range(roster.size()):
 		var member: Dictionary = roster[i]
@@ -41,7 +57,22 @@ func _ready() -> void:
 	for i in range(int(config.get("enemies",0))):
 		var role := "levy"
 		if i >= 7: role = "spearman" if i % 2 == 0 else "swordsman"
+		if i >= 10 and i % 4 == 2 and config.get("mode","")!="siege": role="archer"
 		_soldier(Vector3(-6.0+float(i%8)*1.7,0,-13-floorf(i/8.0)*1.8),1,false,int(PARTY.ROLES[role].hp),role)
+	var infantry_count: int=0
+	for actor in actors:
+		if actor.team==0 and not actor.hero and actor.role!="archer": infantry_count+=1
+	var infantry_slot: int=0
+	var archer_slot: int=0
+	for actor in actors:
+		if actor.team!=0 or actor.hero: continue
+		var ranged: bool=actor.role=="archer"
+		var slot: int=archer_slot if ranged else infantry_slot
+		var row: int=slot/7
+		var rear: int=ceili(infantry_count/7.0) if ranged else 0
+		actor.formation=Vector3((slot%7-3)*1.8,0,3.8+(row+rear)*1.8)
+		if ranged: archer_slot+=1
+		else: infantry_slot+=1
 	camera = Camera3D.new()
 	add_child(camera)
 	camera.position = hero.node.position+Vector3(0,11,15)
@@ -68,15 +99,29 @@ func _mesh(parent: Node3D, shape: Mesh, point: Vector3, color: Color) -> MeshIns
 	return node
 
 func _box(parent: Node3D, dims: Vector3, p: Vector3, c: Color) -> MeshInstance3D:
-	var mesh := BoxMesh.new()
-	mesh.size = dims
-	return _mesh(parent,mesh,p,c)
+	if not box_meshes.has(dims):
+		var mesh := BoxMesh.new()
+		mesh.size = dims
+		box_meshes[dims]=mesh
+	return _mesh(parent,box_meshes[dims],p,c)
 
 func _environment() -> void:
 	var world := WorldEnvironment.new()
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color("#93a4ad")
+	var terrain: String = config.get("terrain","forest")
+	var ground := Color("#657856")
+	var trees := 44
+	match terrain:
+		"moor":
+			terrain_name = "Пепельная пустошь"
+			ground = Color("#8b795f")
+			trees = 12
+		"coast":
+			terrain_name = "Старый прибрежный тракт"
+			ground = Color("#a49d77")
+			trees = 24
+	env.background_color = Color("#acadb2") if terrain=="moor" else Color("#93a4ad")
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color("#c7c3a9")
 	env.ambient_light_energy = 0.78
@@ -87,8 +132,8 @@ func _environment() -> void:
 	sun.light_energy = 1.15
 	sun.shadow_enabled = true
 	add_child(sun)
-	_box(self,Vector3(88,.2,88),Vector3(0,-.12,0),Color("#657856"))
-	for i in range(44):
+	_box(self,Vector3(88,.2,88),Vector3(0,-.12,0),ground)
+	for i in range(trees):
 		var p := Vector3(rng.randf_range(-42,42),0,rng.randf_range(-42,42))
 		if absf(p.x) < 19 and absf(p.z) < 25:
 			continue
@@ -112,6 +157,7 @@ func _soldier(p: Vector3, team: int, is_hero: bool, health: int = 65, role: Stri
 	var cloth := Color("#476e9a") if team == 0 else Color("#a75443")
 	if not is_hero and role == "spearman": cloth = cloth.lightened(.23)
 	elif not is_hero and role == "swordsman": cloth = cloth.darkened(.22)
+	elif role == "archer": cloth = cloth.lerp(Color("#758754"),.6)
 	if is_hero: cloth=Color("#b69c58")
 	var body := CapsuleMesh.new()
 	body.radius=.34
@@ -140,10 +186,23 @@ func _soldier(p: Vector3, team: int, is_hero: bool, health: int = 65, role: Stri
 		_box(blade,Vector3(.14,.16,.13),Vector3(0,.52,0),Color("#c8c9bd"))
 	else:
 		_box(root,Vector3(.54,.65,.13),Vector3(-.48,1,-.28),Color("#715a42"))
+	var bow := Node3D.new()
+	root.add_child(bow)
+	bow.position=Vector3(.51,1.05,-.28)
+	if role=="archer" or (is_hero and config.get("bow",false)):
+		for i in range(5):
+			var angle: float = -1.05 + i*.525
+			var segment := _box(bow,Vector3(.08,.31,.08),Vector3(0,sin(angle)*.65,-cos(angle)*.32),Color("#9a6946"))
+			segment.rotation.x=angle
+		_box(bow,Vector3(.025,1.15,.025),Vector3(0,0,-.04),Color("#ddd3b3"))
+	bow.visible=role=="archer"
+	blade.visible=role!="archer"
 	var stats: Dictionary = PARTY.ROLES[role]
 	var actor := {"node":root,"team":team,"hero":is_hero,"hp":health,"cooldown":rng.randf_range(.1,.45),"blade":blade,"swing":0.0,
 		"id":member_id,"role":role,"damage":int(config.get("hero_damage",36)) if is_hero else int(stats.damage),
 		"armor":int(config.get("hero_armor",0)) if is_hero else int(stats.armor),
+		"bow":bow,"arrows":20 if is_hero and config.get("bow",false) else (16 if role=="archer" else 0),
+		"slot":actors.size()-1 if team==0 else -1,
 		"reach":2.05 if is_hero else float(stats.reach),"speed":float(stats.speed)}
 	actors.append(actor)
 	return actor
@@ -196,6 +255,12 @@ func _make_hud() -> void:
 	guard_button.button_down.connect(func(): guarding=true)
 	guard_button.button_up.connect(func(): guarding=false)
 	command_button.pressed.connect(_toggle_order)
+	if config.get("bow",false):
+		weapon_button=_hud_button(ui,"ЛУК",Vector2(-302,-176),Vector2(-226,-110))
+		weapon_button.pressed.connect(_toggle_weapon)
+	if is_instance_valid(mount_mesh):
+		mount_button=_hud_button(ui,"СПЕШИТЬСЯ",Vector2(-214,-250),Vector2(-24,-184))
+		mount_button.pressed.connect(_toggle_mount)
 
 func _hud_button(parent: Control, title: String, start: Vector2, end: Vector2) -> Button:
 	var btn := Button.new()
@@ -211,13 +276,56 @@ func _hud_button(parent: Control, title: String, start: Vector2, end: Vector2) -
 	return btn
 
 func _toggle_order() -> void:
-	order="Держать строй" if order=="В атаку" else "В атаку"
+	order=ORDERS[(ORDERS.find(order)+1)%ORDERS.size()]
+	hold_anchor=hero.node.position
+
+func _toggle_weapon() -> void:
+	if not config.get("bow",false): return
+	hero_bow=not hero_bow and hero.arrows>0
+	hero.bow.visible=hero_bow
+	hero.blade.visible=not hero_bow
+	if is_instance_valid(weapon_button): weapon_button.text="МЕЧ" if hero_bow else "ЛУК"
+	if is_instance_valid(attack_button): attack_button.text="ВЫСТРЕЛ" if hero_bow else "УДАР"
+
+func _make_mount() -> void:
+	for child in hero.node.get_children():
+		if child is Node3D: rider_meshes.append(child)
+	mount_mesh=Node3D.new()
+	hero.node.add_child(mount_mesh)
+	var hide_color := Color("#72513e")
+	_box(mount_mesh,Vector3(.75,.95,1.8),Vector3(0,1.12,0),hide_color)
+	_box(mount_mesh,Vector3(.48,.98,.46),Vector3(0,1.65,-.75),hide_color)
+	_box(mount_mesh,Vector3(.46,.44,.7),Vector3(0,2.13,-1),hide_color)
+	_box(mount_mesh,Vector3(.83,.20,.75),Vector3(0,1.60,.14),Color("#3d342d"))
+	for x in [-.27,.27]:
+		for z in [-.64,.64]:
+			_box(mount_mesh,Vector3(.21,1.1,.23),Vector3(x,.55,z),hide_color.darkened(.13))
+		_box(mount_mesh,Vector3(.12,.25,.12),Vector3(x*.6,2.42,-.8),hide_color)
+	_box(mount_mesh,Vector3(.16,.88,.17),Vector3(0,.96,1.02),Color("#302c29"))
+	mount_mesh.hide()
+
+func _toggle_mount() -> void:
+	if not is_instance_valid(mount_mesh): return
+	mounted=not mounted
+	mount_mesh.visible=mounted
+	for mesh in rider_meshes: mesh.position.y += 1.27 if mounted else -1.27
+	hero.reach=2.65 if mounted else 2.05
+	if is_instance_valid(mount_button): mount_button.text="СПЕШИТЬСЯ" if mounted else "В СЕДЛО"
+
+func _formation_goal(actor: Dictionary) -> Vector3:
+	var origin: Vector3=hold_anchor if order=="Стоять" else hero.node.position
+	var offset: Vector3=actor.formation
+	var goal: Vector3=origin+offset
+	return Vector3(clampf(goal.x,-34,34),0,clampf(goal.z,-34,34))
 
 func _input(event: InputEvent) -> void:
 	if ended or not is_instance_valid(move_panel):
 		return
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_F:
-		_toggle_order()
+	if event is InputEventKey and event.pressed and not event.echo:
+		match event.keycode:
+			KEY_F: _toggle_order()
+			KEY_Q: _toggle_weapon()
+			KEY_H: _toggle_mount()
 	if event is InputEventScreenTouch:
 		var pos: Vector2=event.position
 		if event.pressed:
@@ -233,6 +341,10 @@ func _input(event: InputEvent) -> void:
 				guarding=true
 			elif command_button.get_global_rect().has_point(pos):
 				_toggle_order()
+			elif is_instance_valid(weapon_button) and weapon_button.get_global_rect().has_point(pos):
+				_toggle_weapon()
+			elif is_instance_valid(mount_button) and mount_button.get_global_rect().has_point(pos):
+				_toggle_mount()
 			else:
 				return
 		else:
@@ -249,6 +361,15 @@ func _input(event: InputEvent) -> void:
 	elif event is InputEventScreenDrag and event.index==touch_move:
 		direction=(event.position-touch_origin).limit_length(55)/55
 		get_viewport().set_input_as_handled()
+
+func _notification(what: int) -> void:
+	if what==NOTIFICATION_APPLICATION_FOCUS_OUT:
+		touch_move=-1
+		touch_guard=-1
+		touch_dirs.clear()
+		direction=Vector2.ZERO
+		attacking=false
+		guarding=false
 
 func _nearest(actor: Dictionary, team: int) -> Dictionary:
 	var nearest: Dictionary={}
@@ -276,21 +397,71 @@ func _strike(actor: Dictionary, target: Dictionary, damage: int) -> void:
 	var distance: float=actor.node.position.distance_to(target.node.position)
 	if actor.hp<=0 or distance>float(actor.reach):
 		return
-	damage = maxi(1, damage - int(target.armor))
+	_hurt(target,damage)
+	actor.cooldown=.78 if actor.hero else 1.1
+	actor.swing=.25
+
+func _hurt(target: Dictionary, damage: int) -> void:
+	damage=maxi(1,damage-int(target.armor))
 	if target.hero and (guarding or Input.is_physical_key_pressed(KEY_SHIFT)):
 		damage=maxi(1,damage/4)
 	target.hp=maxi(0,int(target.hp)-damage)
-	actor.cooldown=.78 if actor.hero else 1.1
-	actor.swing=.25
-	if target.hp==0:
-		target.node.visible=false
+	if target.hp==0: target.node.hide()
+
+func _clear_shot(_from: Vector3, _to: Vector3) -> bool:
+	return true
+
+func _shoot(actor: Dictionary, target: Dictionary) -> bool:
+	if actor.hp<=0 or actor.cooldown>0 or actor.arrows<=0 or target.is_empty() or target.hp<=0: return false
+	var start: Vector3=actor.node.position
+	var end: Vector3=target.node.position
+	var distance: float=start.distance_to(end)
+	if distance>ARROW_RANGE or not _clear_shot(start,end): return false
+	actor.node.rotation.y=atan2(start.x-end.x,start.z-end.z)
+	actor.arrows-=1
+	actor.cooldown=1.05 if actor.hero else 1.45
+	actor.swing=.18
+	var shaft := _box(self,Vector3(.055,.055,.65),start+Vector3(0,1.4+(1.27 if actor.hero and mounted else 0.0),0),Color("#f0d7a4"))
+	var launch: Vector3=shaft.position
+	var destination: Vector3=end+Vector3(0,1.25,0)
+	projectiles.append({"node":shaft,"from":launch,"to":destination,"target":target,
+		"duration":maxf(.08,distance/ARROW_SPEED),"elapsed":0.0,"damage":26 if actor.hero else 17,
+		"origin":start,"end":end})
+	if actor.arrows==0:
+		if actor.hero: _toggle_weapon()
+		else:
+			actor.bow.hide()
+			actor.blade.show()
+	return true
+
+func _advance_arrows(delta: float) -> void:
+	for i in range(projectiles.size()-1,-1,-1):
+		var shot: Dictionary=projectiles[i]
+		shot.elapsed+=delta
+		var t: float=clampf(shot.elapsed/shot.duration,0,1)
+		var point: Vector3=shot.from.lerp(shot.to,t)+Vector3(0,sin(t*PI)*.65,0)
+		var motion: Vector3=point-shot.node.position
+		shot.node.position=point
+		if motion.length_squared()>.0001:
+			var up: Vector3=Vector3.RIGHT if absf(motion.normalized().dot(Vector3.UP))>.99 else Vector3.UP
+			shot.node.look_at(point+motion,up)
+		if t>=1:
+			var target: Dictionary=shot.target
+			if target.hp>0 and target.node.position.distance_to(shot.end)<=1.4 and _clear_shot(shot.origin,target.node.position):
+				_hurt(target,shot.damage)
+			shot.node.queue_free()
+			projectiles.remove_at(i)
 
 func _hero_attack() -> void:
 	var target := _nearest(hero,1)
-	if not target.is_empty():
-		var d: Vector3=target.node.position-hero.node.position
-		if d.length()<2.1: hero.node.rotation.y=atan2(-d.x,-d.z)
-		_strike(hero,target,hero.damage)
+	if target.is_empty(): return
+	if hero_bow:
+		if not guarding and not Input.is_physical_key_pressed(KEY_SHIFT): _shoot(hero,target)
+		return
+	var d: Vector3=target.node.position-hero.node.position
+	if d.length()<=hero.reach: hero.node.rotation.y=atan2(-d.x,-d.z)
+	var charge: int=12 if charging else 0
+	_strike(hero,target,hero.damage+charge)
 
 # Scene-specific pathing (e.g. siege obstacle) may consume the soldier's turn.
 func _special_ai(_actor: Dictionary, _delta: float) -> bool:
@@ -302,7 +473,11 @@ func _physics_process(delta: float) -> void:
 	var keys := Vector2(float(Input.is_physical_key_pressed(KEY_D))-float(Input.is_physical_key_pressed(KEY_A)),float(Input.is_physical_key_pressed(KEY_S))-float(Input.is_physical_key_pressed(KEY_W)))
 	var input_dir: Vector2=(direction+keys).limit_length(1)
 	var block: bool=guarding or Input.is_physical_key_pressed(KEY_SHIFT)
-	_movement(hero,Vector3(input_dir.x,0,input_dir.y),delta,2.0 if block else 6.0)
+	var speed: float=8.6 if mounted else 6.0
+	if block: speed*=.38
+	charging=mounted and not block and input_dir.length()>.65
+	_movement(hero,Vector3(input_dir.x,0,input_dir.y),delta,speed)
+	_advance_arrows(delta)
 	if attacking or Input.is_physical_key_pressed(KEY_SPACE):
 		_hero_attack()
 	for actor in actors:
@@ -321,9 +496,15 @@ func _physics_process(delta: float) -> void:
 			var offset: Vector3=actor.node.position-other.node.position
 			if offset.length_squared()<1.25 and offset.length_squared()>.001:
 				separation+=offset.normalized()*.65
-		if actor.team==0 and order=="Держать строй" and v.length()>float(actor.reach):
-			var follow: Vector3=hero.node.position-actor.node.position
-			_movement(actor,follow.normalized()+separation if follow.length()>3.8 else separation,delta,3.2)
+		var ranged: bool=actor.role=="archer" and actor.arrows>0
+		if ranged and v.length()<=ARROW_RANGE and _clear_shot(actor.node.position,target.node.position):
+			if v.length()<2.6 and (actor.team==1 or order=="В атаку"):
+				_movement(actor,-v.normalized()+separation,delta,float(actor.speed))
+			_shoot(actor,target)
+			continue
+		if actor.team==0 and order!="В атаку" and v.length()>float(actor.reach):
+			var follow: Vector3=_formation_goal(actor)-actor.node.position
+			_movement(actor,follow.normalized()+separation if follow.length()>.7 else separation,delta,3.2)
 		elif v.length()>float(actor.reach) - .18:
 			_movement(actor,v.normalized()+separation,delta,float(actor.speed) if actor.team==0 else float(actor.speed)*.91)
 		else:
@@ -336,7 +517,8 @@ func _physics_process(delta: float) -> void:
 		if actor.team==1: enemies+=1
 		elif not actor.hero: allies+=1
 	info.text="Здоровье %d    Союзники %d    Противники %d" % [hero.hp,allies,enemies]
-	orders.text="Приказ: %s    •    F — сменить, WASD — идти, пробел — удар, Shift — щит" % order
+	var status: String="Лук: %d стрел" % hero.arrows if hero_bow else ("Меч · %d стрел" % hero.arrows if config.get("bow",false) else "Меч")
+	orders.text="%s  ·  %s  ·  %s%s" % [terrain_name,order,status,"  ·  Верхом" if mounted else ""]
 	var desired: Vector3=hero.node.position+Vector3(0,11,15)
 	camera.position=camera.position.lerp(desired,minf(1,delta*6))
 	camera.look_at(hero.node.position+Vector3(0,0,-4))

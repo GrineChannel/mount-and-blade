@@ -2,13 +2,15 @@ extends Node
 ## Sole authority for campaign state. Simulation advances only on travel/rest.
 signal changed
 const SAVE_PATH = "user://crown_campaign.json"
-const VERSION = 4
+const VERSION = 5
 const CLAN = preload("res://scripts/clan.gd")
 const REALM = preload("res://scripts/realm.gd")
 const PARTY = preload("res://scripts/party.gd")
 const GEAR = {
 	"steel": {"name":"Стальной клинок","price":95,"damage":12,"armor":0},
-	"mail": {"name":"Кольчуга","price":110,"damage":0,"armor":4}
+	"mail": {"name":"Кольчуга","price":110,"damage":0,"armor":4},
+	"bow": {"name":"Охотничий лук","price":70,"damage":0,"armor":0,"description":"20 стрел на бой"},
+	"horse": {"name":"Верховой конь","price":140,"damage":0,"armor":0,"description":"Конный бой в поле"}
 }
 const FACTIONS = {
 	"north": {"name": "Северный союз", "color": "#6486aa"},
@@ -268,7 +270,7 @@ func start_siege() -> Dictionary:
 	pending_strength = int(realm.settlements[location].garrison)
 	pending = "siege_%s_%d" % [location,day]
 	deployment = party.deploy()
-	return {"id":pending,"mode":"siege","town":entry(location).name,"gate_hp":130 if entry(location).kind=="Крепость" else 85,"allies":deployment.size(),"roster":deployment.duplicate(true),"enemies":pending_strength,"hp":hp,"hero_damage":36+2*(level()-1)+gear_bonus("damage"),"hero_armor":gear_bonus("armor")}
+	return {"id":pending,"mode":"siege","town":entry(location).name,"gate_hp":130 if entry(location).kind=="Крепость" else 85,"allies":deployment.size(),"roster":deployment.duplicate(true),"enemies":pending_strength,"hp":hp,"hero_damage":36+2*(level()-1)+gear_bonus("damage"),"hero_armor":gear_bonus("armor"),"bow":gear.has("bow"),"horse":false}
 
 func can_donate_supply() -> bool:
 	if pending != "" or not is_town() or hostile_town() or grain < 10 or int(market[location]) > 50: return false
@@ -418,7 +420,8 @@ func start_battle() -> Dictionary:
 		return {}
 	deployment = party.deploy()
 	return {"id":pending, "allies":deployment.size(), "roster":deployment.duplicate(true), "enemies":pending_strength, "hp":hp,
-		"hero_damage":36 + 2 * (level() - 1) + gear_bonus("damage"), "hero_armor":gear_bonus("armor")}
+		"hero_damage":36 + 2 * (level() - 1) + gear_bonus("damage"), "hero_armor":gear_bonus("armor"),"bow":gear.has("bow"),"horse":gear.has("horse"),
+		"terrain":"moor" if location=="camp_b" else ("coast" if location=="camp_c" or location in ["mar","reed"] else "forest")}
 
 func finish_battle(id: String, won: bool, results: Array, health: int) -> bool:
 	if pending == "" or pending != id or not party.apply_result(deployment,results,won):
@@ -486,7 +489,7 @@ func load_from(path: String = SAVE_PATH) -> bool:
 	if parser.parse(FileAccess.get_file_as_string(path)) != OK:
 		return false
 	var raw: Variant = parser.data
-	if not raw is Dictionary or not [1.0,2.0,3.0,float(VERSION)].has(raw.get("version")):
+	if not raw is Dictionary or not [1.0,2.0,3.0,4.0,float(VERSION)].has(raw.get("version")):
 		return false
 	for key in ["day","gold","grain","troops","renown","hp"]:
 		if not (raw.get(key) is float or raw.get(key) is int):
@@ -524,7 +527,7 @@ func load_from(path: String = SAVE_PATH) -> bool:
 	restored_realm.reset(TOWNS,FACTIONS)
 	if raw.version >= 3 and not restored_realm.deserialize(raw.get("realm"),maxi(1,int(raw.day))): return false
 	var restored_clan = CLAN.new()
-	if raw.version == VERSION and not restored_clan.deserialize(raw.get("clan"),restored_realm): return false
+	if raw.version >= 4 and not restored_clan.deserialize(raw.get("clan"),restored_realm): return false
 	realm = restored_realm
 	clan = restored_clan
 	party = restored_party
