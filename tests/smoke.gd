@@ -137,6 +137,120 @@ func realm_trial(c: Node) -> void:
 	DirAccess.remove_absolute("user://crown_realm.json")
 	c.reset()
 
+func prepare_vassal(c: Node) -> void:
+	c.reset()
+	c.renown=60
+	c.join_service()
+	c.realm.standing.vale=5
+	c.clan.earn(10)
+	c.pledge()
+
+func clan_trial(c: Node) -> void:
+	c.reset()
+	check(c.clan.rank=="free" and c.clan.faction=="" and c.clan.fiefs.is_empty(),"new independent clan")
+	check(not c.join_service() and not c.pledge() and not c.can_siege(),"service requires fame and siege requires oath")
+	c.renown=20
+	check(c.join_service() and c.clan.rank=="mercenary" and c.clan.faction=="vale" and not c.join_service(),"one mercenary contract at local lord")
+	var before: int=c.gold
+	c.wait_day()
+	check(c.gold==before-c.party.wage()+4,"mercenary stipend funds party from faction treasury")
+	check(not c.pledge(),"vassalage gated by fame, favor and influence")
+	c.grain=100
+	# Service victory and donation award political influence, not merely a display number.
+	c.travel("camp_a")
+	var data: Dictionary=c.start_battle()
+	check(c.finish_battle(data.id,true,outcomes(data,60),90) and c.clan.influence==10,"service victory earns influence")
+	c.realm.standing.vale=5
+	c.renown=60
+	c.location="vel"
+	check(c.pledge() and c.clan.rank=="vassal" and c.clan.influence==0,"oath spends influence")
+	check(not c.request_land(),"land petition requires influence")
+	c.reset()
+	prepare_vassal(c)
+	check(c.clan.rank=="vassal" and c.realm.at_war("vale","north"),"vassal setup")
+	c.clan.earn(45)
+	check(c.request_land() and c.owns_land("vel") and c.clan.influence==20 and not c.request_land(),"first fief granted once")
+	c.gold=700
+	c.grain=100
+	var garrison: int=c.realm.settlements.vel.garrison
+	check(c.reinforce_garrison() and c.realm.settlements.vel.garrison==garrison+2 and c.gold==664 and c.grain==96,"garrison funded by real resources")
+	check(c.improve_land() and c.clan.fiefs.vel.works==1 and c.gold==564 and c.grain==88 and c.clan.fortifications().vel==1,"estate works cost and improve defenses")
+	var town_money: int=c.realm.settlements.vel.treasury
+	var income_gold: int=c.gold
+	c.clan.day_income(c.realm,c.day)
+	check(c.clan.fiefs.vel.income>0 and c.realm.settlements.vel.treasury<town_money,"estate income transfers from local treasury")
+	var income: int=c.clan.fiefs.vel.income
+	check(c.collect_income() and c.gold==income_gold+income and not c.collect_income(),"collect income once")
+	check(c.council("north",false) and c.clan.influence==0 and not c.realm.at_war("north","vale"),"council negotiates peace with influence")
+	c.clan.earn(40)
+	check(not c.council("north",true),"council respects truce")
+	check(c.council("coast",true) and c.realm.at_war("coast","vale") and c.clan.influence==20,"council declares bordering war")
+	c.location="mar"
+	check(c.hostile_town() and not c.recruit() and not c.trade(true) and not c.donate_supply() and not c.claim_contract("camp_a"),"enemy settlement services blocked")
+	check(c.can_siege() and c.defense_threat()=="","enemy town attack rather than friendly defense")
+	c.location="vel"
+	c.clan.day_income(c.realm,c.day)
+	check(c.save_to("user://crown_clan.json"),"save sworn clan and fief")
+	var saved: Dictionary=JSON.parse_string(FileAccess.get_file_as_string("user://crown_clan.json"))
+	var clan_before: Dictionary=c.clan.serialize().duplicate(true)
+	c.reset()
+	check(c.load_from("user://crown_clan.json") and c.clan.serialize()==clan_before and c.owns_land("vel"),"restore oath, influence, estate works and income")
+	c.advance_days(7)
+	var expected_clan: Dictionary=c.clan.serialize().duplicate(true)
+	var expected_realm: Dictionary=c.realm.serialize().duplicate(true)
+	var expected_gold: int=c.gold
+	c.load_from("user://crown_clan.json")
+	c.advance_days(7)
+	check(c.clan.serialize()==expected_clan and c.realm.serialize()==expected_realm and c.gold==expected_gold,"clan economy continues deterministically after reload")
+	c.load_from("user://crown_clan.json")
+	var invalid: Dictionary=saved.duplicate(true)
+	invalid.clan.fiefs.ard={"works":0,"income":0}
+	write_json("user://crown_smoke_bad.json",invalid)
+	check(not c.load_from("user://crown_smoke_bad.json") and c.clan.serialize()==clan_before,"foreign fief rejected transactionally")
+	invalid=saved.duplicate(true)
+	invalid.clan.fiefs.vel.works=4
+	write_json("user://crown_smoke_bad.json",invalid)
+	check(not c.load_from("user://crown_smoke_bad.json") and c.clan.serialize()==clan_before,"invalid works rejected transactionally")
+	var legacy: Dictionary=saved.duplicate(true)
+	legacy.version=3
+	legacy.erase("clan")
+	write_json("user://crown_smoke_legacy.json",legacy)
+	check(c.load_from("user://crown_smoke_legacy.json") and c.clan.rank=="free" and c.realm.at_war("coast","vale"),"v3 migrated with original world retained")
+	c.load_from("user://crown_clan.json")
+	check(c.leave_service() and c.clan.rank=="free" and c.clan.fiefs.is_empty() and c.realm.owner("vel")=="vale","renouncing releases titles without changing faction map")
+	prepare_vassal(c)
+	c.clan.earn(25)
+	c.request_land()
+	c.realm.armies.north={"at":"ard","target":"vel","eta":0,"strength":26,"state":"siege"}
+	c.wait_day()
+	check(c.town_owner("vel")=="north" and not c.owns_land("vel") and c.clan.fiefs.is_empty(),"NPC capture removes player title")
+	prepare_vassal(c)
+	c.clan.earn(25)
+	c.request_land()
+	c.gold=700
+	c.grain=100
+	c.improve_land()
+	c.realm.armies.north={"at":"ard","target":"vel","eta":0,"strength":13,"state":"siege"}
+	check(not c.can_manage_land() and not c.improve_land() and not c.reinforce_garrison(),"siege blocks local estate management")
+	var defensive_events: Array[String]=[]
+	c.realm._army_day("north",c.market,c.FACTIONS,defensive_events,c.clan.fortifications())
+	check(c.town_owner("vel")=="vale" and c.owns_land("vel") and c.realm.armies.north.state=="idle","estate fortifications affect autonomous siege result")
+	prepare_vassal(c)
+	c.location="ard"
+	data=c.start_siege()
+	check(data.get("mode")=="siege" and data.enemies==c.realm.settlements.ard.garrison and data.gate_hp==130 and c.pending_siege=="ard","fort siege payload matches live garrison")
+	var day: int=c.day
+	c.wait_day()
+	check(c.day==day and not c.save_to("user://crown_clan.json"),"siege freezes world and cannot save partial result")
+	check(c.finish_battle(data.id,false,outcomes(data,0),1) and c.town_owner("ard")=="north" and c.pending=="" and c.location=="vel","failed siege leaves ownership and retreats")
+	prepare_vassal(c)
+	c.location="ard"
+	data=c.start_siege()
+	check(c.finish_battle(data.id,true,outcomes(data,60),90) and c.town_owner("ard")=="vale" and c.owns_land("ard") and c.clan.influence==15,"siege victory captures land for faction and clan")
+	check(not c.finish_battle(data.id,true,outcomes(data),90) and not c.can_siege(),"siege reward and ownership applied once")
+	DirAccess.remove_absolute("user://crown_clan.json")
+	c.reset()
+
 func run() -> void:
 	check(ProjectSettings.get_setting("rendering/textures/vram_compression/import_etc2_astc",false), "Android texture import enabled")
 	var c: Node = root.get_node("Campaign")
@@ -171,7 +285,7 @@ func run() -> void:
 	check(c.party.members[1].xp==20 and c.hero_xp==84,"soldier and hero experience")
 	check(c.save_to("user://crown_smoke.json"),"save")
 	c.reset()
-	check(c.load_from("user://crown_smoke.json") and c.gold==reward and c.troops==6 and c.party.ready_count()==5 and c.gear.has("steel") and c.contracts.camp_a=="active","version 3 save roundtrip")
+	check(c.load_from("user://crown_smoke.json") and c.gold==reward and c.troops==6 and c.party.ready_count()==5 and c.gear.has("steel") and c.contracts.camp_a=="active","version 4 save roundtrip")
 	check(c.save_to("user://crown_smoke.json"),"replace save")
 	var corrupt := FileAccess.open("user://crown_smoke_bad.json",FileAccess.WRITE)
 	corrupt.store_string("{invalid")
@@ -200,6 +314,7 @@ func run() -> void:
 	data=c.start_battle()
 	check(c.finish_battle("camp_a",false,outcomes(data),1) and c.troops==4 and c.location=="vel" and c.hero_xp==0,"defeat loses fallen soldier, returns to town")
 	realm_trial(c)
+	clan_trial(c)
 	var main: Control=load("res://main.tscn").instantiate()
 	main.autosave_path = "user://crown_smoke_autosave.json"
 	root.add_child(main)
@@ -219,6 +334,9 @@ func run() -> void:
 	main.page="town"
 	main.refresh()
 	check(main.details.text.contains("Гарнизон") and main.details.text.contains("Казна"),"town panel displays dynamic economy")
+	main.page="clan"
+	main.refresh()
+	check(main.heading.text==c.CLAN.NAME and main.details.text.contains("Влияние"),"clan UI shows rank and influence")
 	c.party.members[0].role="spearman"
 	c.party.members[1].role="swordsman"
 	c.party.members[2].wounds=3
@@ -304,6 +422,66 @@ func run() -> void:
 		check(field.ended and c.pending=="" and c.realm.armies.north.strength==0 and c.realm.standing.vale==12,"live army defeated by normal battlefield AI and combat")
 		await process_frame
 		check(c.load_from(main.autosave_path) and c.realm.armies.north.strength==0 and c.realm.standing.vale==12,"defense battle autosave persists changed world")
+	# Full offensive siege via the town touch button; no scripted enemy deaths.
+	prepare_vassal(c)
+	c.gold=1500
+	c.grain=120
+	for i in range(25): c.party.add("swordsman")
+	c.buy_gear("steel")
+	c.buy_gear("mail")
+	c.location="ard"
+	main.show_campaign()
+	await process_frame
+	var siege_button: Button
+	for control in main.actions.get_children():
+		if control is Button and control.text.begins_with("Осада"):
+			siege_button=control
+			break
+	check(is_instance_valid(siege_button) and not siege_button.disabled,"hostile settlement offers siege via touch UI")
+	if is_instance_valid(siege_button):
+		siege_button.pressed.emit()
+		await process_frame
+		var fort: Node=main.battle
+		fort.set_physics_process(false)
+		check(fort.scene_file_path=="res://siege.tscn" and fort.gate_hp==130 and not fort.breached,"distinct siege scene and closed gate")
+		var hero_start: Vector3=fort.hero.node.position
+		fort.hero.node.position=Vector3(0,0,-3.9)
+		fort._movement(fort.hero,Vector3(0,0,-1),1.0,6.0)
+		check(fort.hero.node.position.z>=-4.151,"closed gate physically blocks hero")
+		fort.hero.node.position=hero_start
+		frames=0
+		var wall_checked:=false
+		while not fort.ended and frames<3000:
+			var goal:=Vector3(0,0,-3.8)
+			var pos3: Vector3=fort.hero.node.position
+			if fort.breached:
+				if not wall_checked:
+					fort.hero.node.position=Vector3(10,0,-3.9)
+					fort._movement(fort.hero,Vector3(0,0,-1),1.0,6.0)
+					check(fort.hero.node.position.z>=-4.151,"breach does not remove stone wall collision")
+					fort.hero.node.position=Vector3(0,0,-3.9)
+					fort._movement(fort.hero,Vector3(0,0,-1),.5,6.0)
+					check(fort.hero.node.position.z<-5.0,"opened gate permits movement")
+					fort.hero.node.position=pos3
+					wall_checked=true
+				var target: Dictionary=fort._nearest(fort.hero,1)
+				if not target.is_empty():
+					goal=target.node.position
+					if pos3.z>=-5.0 and goal.z<-5.0: goal=Vector3(0,0,-7.0)
+			var off: Vector3=goal-pos3
+			fort.direction=Vector2(off.x,off.z).normalized() if off.length()>(1.4 if fort.breached else .3) else Vector2.ZERO
+			fort.attacking=true
+			fort.guarding=true
+			fort._physics_process(1.0/30.0)
+			frames+=1
+		print("Siege trial frames=",frames," hp=",fort.hero.hp," gate=",fort.gate_hp)
+		check(fort.ended and fort.breached and c.pending=="" and c.owns_land("ard") and c.town_owner("ard")=="vale","complete wall breach and courtyard combat wins fief")
+		await process_frame
+		check(c.load_from(main.autosave_path) and c.owns_land("ard") and c.clan.fiefs.ard.works==0,"siege autosave persists annexation")
+		main.selected_id="ard"
+		main.page="town"
+		main.refresh()
+		check(main.details.text.contains("Ваше владение"),"town page displays the new fief")
 	main.queue_free()
 	await process_frame
 	for path in ["user://crown_smoke.json","user://crown_smoke_bad.json","user://crown_smoke_autosave.json","user://crown_smoke_legacy.json"]:

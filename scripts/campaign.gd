@@ -2,7 +2,8 @@ extends Node
 ## Sole authority for campaign state. Simulation advances only on travel/rest.
 signal changed
 const SAVE_PATH = "user://crown_campaign.json"
-const VERSION = 3
+const VERSION = 4
+const CLAN = preload("res://scripts/clan.gd")
 const REALM = preload("res://scripts/realm.gd")
 const PARTY = preload("res://scripts/party.gd")
 const GEAR = {
@@ -44,6 +45,7 @@ var hero_xp: int = 0
 var gear: Dictionary = {}
 var market: Dictionary = {}
 var realm = REALM.new()
+var clan = CLAN.new()
 var contracts: Dictionary = {}
 var deployment: Array[Dictionary] = []
 var renown: int = 0
@@ -55,6 +57,7 @@ var logbook: Array[String] = []
 var pending: String = ""
 var pending_army: String = ""
 var pending_strength: int = 0
+var pending_siege: String = ""
 
 func _ready() -> void:
 	reset()
@@ -79,8 +82,10 @@ func reset() -> void:
 		recruit_stock[town.id] = 5
 		market[town.id] = 30
 	realm.reset(TOWNS,FACTIONS)
+	clan.reset()
 	pending_army = ""
 	pending_strength = 0
+	pending_siege = ""
 	logbook = ["Вы прибыли в Эйрвальд с небольшим отрядом."]
 	pending = ""
 	changed.emit()
@@ -121,8 +126,14 @@ func advance_days(count: int) -> void:
 			party.desert()
 			_record("Один боец покинул отряд без жалования.")
 		if grain > 0: party.heal_day()
-		for event in realm.tick(day,market,FACTIONS):
+		for event in realm.tick(day,market,FACTIONS,clan.fortifications()):
 			_record(event)
+		for lost in clan.reconcile(realm):
+			_record("Утрачено владение: " + entry(lost).name)
+		if clan.rank != "free" and realm.home_of(clan.faction) == "":
+			clan.reset()
+			_record("Фракция лишилась земель. Договор службы расторгнут.")
+		gold += clan.day_income(realm,day)
 		if day % 3 == 0:
 			for town in TOWNS:
 				if realm.threat_at(town.id) == "" and market[town.id] >= 10:
@@ -147,10 +158,120 @@ func town_owner(id: String) -> String:
 	return realm.owner(id)
 
 func services_available() -> bool:
-	return is_town() and int(realm.standing.get(town_owner(location),0)) > -40
+	return is_town() and int(realm.standing.get(town_owner(location),0)) > -40 and not hostile_town()
+
+func hostile_town() -> bool:
+	return is_town() and clan.faction != "" and realm.at_war(clan.faction,town_owner(location))
+
+func can_join_service() -> bool:
+	return pending=="" and is_town() and clan.rank=="free" and renown>=CLAN.SERVICE_RENOWN and int(realm.standing[town_owner(location)])>=0
+
+func join_service() -> bool:
+	if not can_join_service(): return false
+	clan.faction = town_owner(location)
+	clan.rank = "mercenary"
+	note("Договор службы с лордом: " + CLAN.LORDS[clan.faction])
+	return true
+
+func can_pledge() -> bool:
+	return pending=="" and is_town() and clan.rank=="mercenary" and town_owner(location)==clan.faction and renown>=CLAN.VASSAL_RENOWN and clan.influence>=CLAN.VASSAL_INFLUENCE and int(realm.standing[clan.faction])>=5
+
+func pledge() -> bool:
+	if not can_pledge(): return false
+	clan.rank = "vassal"
+	clan.influence -= CLAN.VASSAL_INFLUENCE
+	note("Клятва вассала принесена: " + CLAN.LORDS[clan.faction])
+	return true
+
+func leave_service() -> bool:
+	if pending!="" or not is_town() or clan.rank=="free" or town_owner(location)!=clan.faction: return false
+	realm.adjust_standing(clan.faction,-15 if clan.rank=="vassal" else -5)
+	clan.reset()
+	note("Служба прекращена. Все пожалованные земли возвращены фракции.")
+	return true
+
+func can_request_land() -> bool:
+	return pending=="" and is_town() and clan.rank=="vassal" and town_owner(location)==clan.faction and clan.fiefs.is_empty() and clan.influence>=CLAN.LAND_INFLUENCE and realm.threat_at(location)==""
+
+func request_land() -> bool:
+	if not can_request_land(): return false
+	clan.influence -= CLAN.LAND_INFLUENCE
+	clan.grant(location)
+	note("Получено владение: " + entry(location).name)
+	return true
+
+func can_council(other: String, war: bool) -> bool:
+	if pending!="" or not is_town() or clan.rank!="vassal" or town_owner(location)!=clan.faction or clan.influence<CLAN.COUNCIL_INFLUENCE: return false
+	return realm.can_declare_war(clan.faction,other,day) if war else realm.at_war(clan.faction,other)
+
+func council(other: String, war: bool) -> bool:
+	if not can_council(other,war): return false
+	if war: realm.declare_war(clan.faction,other,day)
+	else: realm.peace(clan.faction,other,day)
+	clan.influence -= CLAN.COUNCIL_INFLUENCE
+	note("Совет лордов: %s с %s." % ["объявлена война" if war else "заключён мир",FACTIONS[other].name])
+	return true
+
+func owns_land(id: String) -> bool:
+	return clan.fiefs.has(id) and realm.owner(id)==clan.faction
+
+func can_manage_land() -> bool:
+	return pending=="" and is_town() and owns_land(location) and realm.threat_at(location)==""
+
+func garrison_cost() -> int: return 36
+
+func reinforce_garrison() -> bool:
+	if not can_manage_land() or gold<garrison_cost() or grain<4: return false
+	var town: Dictionary = realm.settlements[location]
+	if town.garrison>REALM.MAX_GARRISON-2: return false
+	gold -= garrison_cost()
+	grain -= 4
+	town.garrison += 2
+	note("В гарнизон приняты два бойца.")
+	return true
+
+func works_cost() -> int:
+	return 100+int(clan.fiefs.get(location,{}).get("works",0))*60
+
+func improve_land() -> bool:
+	if not can_manage_land() or gold<works_cost() or grain<8: return false
+	var estate: Dictionary = clan.fiefs[location]
+	if estate.works>=3: return false
+	gold -= works_cost()
+	grain -= 8
+	estate.works += 1
+	note("Укрепления и хозяйство улучшены: " + entry(location).name)
+	return true
+
+func collect_income() -> bool:
+	if not can_manage_land() or clan.fiefs[location].income<=0: return false
+	var estate: Dictionary = clan.fiefs[location]
+	gold += int(estate.income)
+	estate.income = 0
+	note("Собраны доходы владения.")
+	return true
+
+func defense_threat() -> String:
+	if not is_town() or hostile_town(): return ""
+	var threat: String = realm.threat_at(location)
+	# A sworn clan cannot defend against its own banner or a neutral faction.
+	if threat!="" and clan.faction!="" and not realm.at_war(clan.faction,threat): return ""
+	return threat
+
+func can_siege() -> bool:
+	return pending=="" and clan.rank=="vassal" and hostile_town() and party.ready_count()>=4
+
+func start_siege() -> Dictionary:
+	if not can_siege(): return {}
+	pending_siege = location
+	pending_army = ""
+	pending_strength = int(realm.settlements[location].garrison)
+	pending = "siege_%s_%d" % [location,day]
+	deployment = party.deploy()
+	return {"id":pending,"mode":"siege","town":entry(location).name,"gate_hp":130 if entry(location).kind=="Крепость" else 85,"allies":deployment.size(),"roster":deployment.duplicate(true),"enemies":pending_strength,"hp":hp,"hero_damage":36+2*(level()-1)+gear_bonus("damage"),"hero_armor":gear_bonus("armor")}
 
 func can_donate_supply() -> bool:
-	if pending != "" or not is_town() or grain < 10 or int(market[location]) > 50: return false
+	if pending != "" or not is_town() or hostile_town() or grain < 10 or int(market[location]) > 50: return false
 	var t: Dictionary = realm.settlements[location]
 	return t.prosperity < 100 or t.garrison < REALM.MAX_GARRISON or realm.standing[t.owner] < 100
 
@@ -162,11 +283,12 @@ func donate_supply() -> bool:
 	t.prosperity = mini(100,int(t.prosperity)+3)
 	t.garrison = mini(REALM.MAX_GARRISON,int(t.garrison)+2)
 	realm.adjust_standing(t.owner,5)
+	if clan.faction==t.owner: clan.earn(2)
 	note("Провиант передан гарнизону: " + entry(location).name)
 	return true
 
 func mediate(other: String) -> bool:
-	if pending != "" or not is_town() or gold < REALM.PEACE_COST: return false
+	if pending != "" or not is_town() or hostile_town() or gold < REALM.PEACE_COST: return false
 	var f := town_owner(location)
 	if int(realm.standing[f]) < 10 or not realm.peace(f,other,day): return false
 	gold -= REALM.PEACE_COST
@@ -251,14 +373,14 @@ func contract_for(town_id: String) -> Dictionary:
 
 func take_contract(id: String) -> bool:
 	var contract := contract_for(location)
-	if pending != "" or contract.is_empty() or contract.id != id or contracts.has(id) or defeated.has(id): return false
+	if pending != "" or hostile_town() or contract.is_empty() or contract.id != id or contracts.has(id) or defeated.has(id): return false
 	contracts[id] = "active"
 	note("Принят договор: " + entry(id).name)
 	return true
 
 func claim_contract(id: String) -> bool:
 	var contract := contract_for(location)
-	if pending != "" or contract.is_empty() or contract.id != id or contracts.get(id) != "active" or not defeated.has(id): return false
+	if pending != "" or hostile_town() or contract.is_empty() or contract.id != id or contracts.get(id) != "active" or not defeated.has(id): return false
 	contracts[id] = "paid"
 	gold += int(contract.reward)
 	renown += 5
@@ -283,7 +405,7 @@ func rest() -> bool:
 func start_battle() -> Dictionary:
 	if pending != "": return {}
 	var camp := entry(location)
-	var f: String = realm.threat_at(location) if is_town() else ""
+	var f: String = defense_threat()
 	if f != "":
 		pending_army = f
 		pending_strength = int(realm.armies[f].strength)
@@ -302,30 +424,45 @@ func finish_battle(id: String, won: bool, results: Array, health: int) -> bool:
 	if pending == "" or pending != id or not party.apply_result(deployment,results,won):
 		return false
 	var army := pending_army
+	var siege := pending_siege
 	var strength := pending_strength
 	pending = ""
 	pending_army = ""
 	pending_strength = 0
+	pending_siege = ""
 	deployment = []
 	hp = clampi(health, 1, 100)
 	if won:
 		hero_xp = mini(100000, hero_xp + strength * 12)
-		if army != "":
+		if siege != "":
+			var former: String = realm.owner(siege)
+			realm.player_conquer(siege,clan.faction,market)
+			clan.grant(siege)
+			clan.earn(15)
+			realm.adjust_standing(former,-20)
+			realm.adjust_standing(clan.faction,10)
+			renown += strength*3
+			gold += 35+strength*3
+			note("Ворота взяты! Получено владение: " + entry(siege).name)
+		elif army != "":
 			realm.repel(army,location)
 			gold += 25 + strength * 5
 			grain += strength
 			renown += strength * 2
+			if clan.faction==town_owner(location): clan.earn(10)
 			note("Победа! Вражеское войско отброшено, гарнизон спасён.")
 		else:
 			defeated[id] = true
 			gold += 35 + strength * 12
 			grain += strength * 2
 			renown += strength * 3
+			clan.earn(10)
 			note("Победа! Лагерь разгромлен, добыча получена.")
 	else:
 		gold = maxi(0, gold - 50)
-		location = "vel"
-		note("Поражение. Остатки отряда вернулись в Веллин.")
+		location = realm.home_of(clan.faction) if siege!="" else "vel"
+		if location=="": location="vel"
+		note("Поражение. Остатки отряда отступили в "+entry(location).name+".")
 	return true
 
 func save_to(path: String = SAVE_PATH) -> bool:
@@ -333,7 +470,7 @@ func save_to(path: String = SAVE_PATH) -> bool:
 		return false
 	var data := {"version":VERSION, "day":day,"gold":gold,"grain":grain,"troops":troops,"renown":renown,
 		"hp":hp,"location":location,"defeated":defeated,"stock":recruit_stock,"log":logbook,
-		"party":party.serialize(),"hero_xp":hero_xp,"gear":gear,"market":market,"contracts":contracts,"realm":realm.serialize()}
+		"party":party.serialize(),"hero_xp":hero_xp,"gear":gear,"market":market,"contracts":contracts,"realm":realm.serialize(),"clan":clan.serialize()}
 	var file := FileAccess.open(path + ".tmp", FileAccess.WRITE)
 	if file == null:
 		return false
@@ -349,7 +486,7 @@ func load_from(path: String = SAVE_PATH) -> bool:
 	if parser.parse(FileAccess.get_file_as_string(path)) != OK:
 		return false
 	var raw: Variant = parser.data
-	if not raw is Dictionary or not [1.0,2.0,float(VERSION)].has(raw.get("version")):
+	if not raw is Dictionary or not [1.0,2.0,3.0,float(VERSION)].has(raw.get("version")):
 		return false
 	for key in ["day","gold","grain","troops","renown","hp"]:
 		if not (raw.get(key) is float or raw.get(key) is int):
@@ -385,8 +522,11 @@ func load_from(path: String = SAVE_PATH) -> bool:
 		restored_market[town.id] = clampi(int(supply),0,60)
 	var restored_realm = REALM.new()
 	restored_realm.reset(TOWNS,FACTIONS)
-	if raw.version == VERSION and not restored_realm.deserialize(raw.get("realm"),maxi(1,int(raw.day))): return false
+	if raw.version >= 3 and not restored_realm.deserialize(raw.get("realm"),maxi(1,int(raw.day))): return false
+	var restored_clan = CLAN.new()
+	if raw.version == VERSION and not restored_clan.deserialize(raw.get("clan"),restored_realm): return false
 	realm = restored_realm
+	clan = restored_clan
 	party = restored_party
 	gear = restored_gear
 	market = restored_market
@@ -414,5 +554,6 @@ func load_from(path: String = SAVE_PATH) -> bool:
 	pending = ""
 	pending_army = ""
 	pending_strength = 0
+	pending_siege = ""
 	changed.emit()
 	return true

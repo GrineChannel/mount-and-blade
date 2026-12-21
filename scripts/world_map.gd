@@ -62,6 +62,8 @@ func _draw() -> void:
 		var c := Color(Campaign.FACTIONS[Campaign.town_owner(town.id)].color)
 		if Campaign.realm.threat_at(town.id) != "":
 			draw_arc(pos,25,0,TAU,32,Color("#ef8971"),3.0,true)
+		if Campaign.owns_land(town.id):
+			draw_arc(pos,21,0,TAU,32,Color("#f8dda0"),3.0,true)
 		markers[town.id] = pos
 		_marker(pos,town.name,c,false,town.id)
 	for camp in Campaign.CAMPS:

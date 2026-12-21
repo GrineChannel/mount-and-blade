@@ -73,6 +73,38 @@ func enemies(faction: String) -> Array[String]:
 		if at_war(faction,other): result.append(other)
 	return result
 
+func can_declare_war(a: String, b: String, day: int) -> bool:
+	if a == b or not diplomacy.has(pair(a,b)) or at_war(a,b) or home_of(a)=="" or home_of(b)=="": return false
+	if day < int(diplomacy[pair(a,b)].truce): return false
+	for edge in ROADS:
+		if pair(owner(edge[0]),owner(edge[1])) == pair(a,b): return true
+	return false
+
+func declare_war(a: String, b: String, day: int) -> bool:
+	if not can_declare_war(a,b,day): return false
+	var treaty: Dictionary = diplomacy[pair(a,b)]
+	treaty.war = true
+	treaty.relation = -65
+	treaty.since = day
+	treaty.truce = 0
+	return true
+
+func player_conquer(target: String, faction: String, market: Dictionary) -> bool:
+	if not _towns.has(target) or not at_war(faction,owner(target)): return false
+	var town: Dictionary = settlements[target]
+	var former: String = town.owner
+	town.owner = faction
+	town.garrison = 5
+	town.prosperity = maxi(10,int(town.prosperity)-12)
+	town.treasury = int(town.treasury)/2
+	market[target] = maxi(0,int(market[target])-8)
+	for f in _factions:
+		var army: Dictionary = armies[f]
+		if army.at == target and f == former:
+			army.strength = maxi(0,int(army.strength)-4)
+		if army.target == target and not at_war(f,faction): _idle(army)
+	return true
+
 func peace(a: String, b: String, day: int) -> bool:
 	if not at_war(a,b): return false
 	var treaty: Dictionary = diplomacy[pair(a,b)]
@@ -115,7 +147,7 @@ func _relations(day: int, factions: Dictionary, events: Array[String]) -> void:
 				rel.truce = 0
 				events.append("Война: %s и %s." % [_faction_name(a,factions),_faction_name(b,factions)])
 
-func tick(day: int, market: Dictionary, factions: Dictionary) -> Array[String]:
+func tick(day: int, market: Dictionary, factions: Dictionary, fortifications: Dictionary = {}) -> Array[String]:
 	var events: Array[String] = []
 	_relations(day,factions,events)
 	for id in _towns:
@@ -133,7 +165,7 @@ func tick(day: int, market: Dictionary, factions: Dictionary) -> Array[String]:
 		if well_fed and day%3 == 0 and town.garrison < MAX_GARRISON and town.treasury>=6:
 			town.garrison += 1
 			town.treasury -= 6
-	for f in _factions: _army_day(f,market,factions,events)
+	for f in _factions: _army_day(f,market,factions,events,fortifications)
 	for f in _factions: _caravan_day(f,market,factions,events)
 	return events
 
@@ -142,7 +174,7 @@ func _march(unit: Dictionary, target: String) -> void:
 	unit.eta = distance_days(unit.at,target)
 	unit.state = "march"
 
-func _army_day(f: String, market: Dictionary, factions: Dictionary, events: Array[String]) -> void:
+func _army_day(f: String, market: Dictionary, factions: Dictionary, events: Array[String], fortifications: Dictionary = {}) -> void:
 	var army: Dictionary = armies[f]
 	var home := home_of(f)
 	if home == "":
@@ -156,7 +188,7 @@ func _army_day(f: String, market: Dictionary, factions: Dictionary, events: Arra
 			_idle(army)
 			return
 		var town: Dictionary = settlements[target]
-		var defense: int = int(town.garrison)+(4 if _towns[target].kind == "Крепость" else 0)
+		var defense: int = int(town.garrison)+(4 if _towns[target].kind == "Крепость" else 0)+int(fortifications.get(target,0))*2
 		var old_owner: String = town.owner
 		if int(army.strength) > defense:
 			army.strength = maxi(4,int(army.strength)-maxi(3,defense/2))

@@ -285,6 +285,17 @@ func _strike(actor: Dictionary, target: Dictionary, damage: int) -> void:
 	if target.hp==0:
 		target.node.visible=false
 
+func _hero_attack() -> void:
+	var target := _nearest(hero,1)
+	if not target.is_empty():
+		var d: Vector3=target.node.position-hero.node.position
+		if d.length()<2.1: hero.node.rotation.y=atan2(-d.x,-d.z)
+		_strike(hero,target,hero.damage)
+
+# Scene-specific pathing (e.g. siege obstacle) may consume the soldier's turn.
+func _special_ai(_actor: Dictionary, _delta: float) -> bool:
+	return false
+
 func _physics_process(delta: float) -> void:
 	if ended or hero.is_empty():
 		return
@@ -293,17 +304,14 @@ func _physics_process(delta: float) -> void:
 	var block: bool=guarding or Input.is_physical_key_pressed(KEY_SHIFT)
 	_movement(hero,Vector3(input_dir.x,0,input_dir.y),delta,2.0 if block else 6.0)
 	if attacking or Input.is_physical_key_pressed(KEY_SPACE):
-		var target := _nearest(hero,1)
-		if not target.is_empty():
-			var d: Vector3=target.node.position-hero.node.position
-			if d.length()<2.1: hero.node.rotation.y=atan2(-d.x,-d.z)
-			_strike(hero,target,hero.damage)
+		_hero_attack()
 	for actor in actors:
 		if actor.hp<=0: continue
 		actor.cooldown=maxf(0,actor.cooldown-delta)
 		actor.swing=maxf(0,actor.swing-delta)
 		actor.blade.rotation.x=-actor.swing*5.0
 		if actor.hero: continue
+		if _special_ai(actor,delta): continue
 		var target := _nearest(actor,1-int(actor.team))
 		if target.is_empty(): continue
 		var v: Vector3=target.node.position-actor.node.position

@@ -1,6 +1,7 @@
 extends Control
 const WORLD_MAP = preload("res://scripts/world_map.gd")
 const BATTLE = preload("res://scripts/battle.gd")
+const SIEGE = preload("res://siege.tscn")
 const PARTY = preload("res://scripts/party.gd")
 var screen: Control
 var status: Label
@@ -97,7 +98,7 @@ func show_menu() -> void:
 		if Campaign.load_from(): show_campaign()
 		else: message = "Сохранение недоступно."; show_menu(), not FileAccess.file_exists(Campaign.SAVE_PATH))
 	_label(column,message,18).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_label(column,"Версия 0.3.0  /  разработка",16).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_label(column,"Версия 0.4.0  /  разработка",16).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 
 func show_campaign() -> void:
 	_screen()
@@ -128,13 +129,14 @@ func show_campaign() -> void:
 	content.add_child(map)
 	map.selected.connect(func(id: String): selected_id=id; page="town"; refresh())
 	var sidebar := VBoxContainer.new()
-	sidebar.custom_minimum_size.x = 380
+	sidebar.custom_minimum_size.x = 420
 	content.add_child(sidebar)
 	var tabs := HBoxContainer.new()
 	sidebar.add_child(tabs)
-	for pair in [["town","Место"],["party","Отряд"],["tasks","Задания"],["realm","Мир"]]:
+	for pair in [["town","Место"],["party","Отряд"],["tasks","Задания"],["realm","Мир"],["clan","Клан"]]:
 		var key: String = pair[0]
 		var tab := _button(tabs,pair[1],func(): page=key; refresh())
+		tab.add_theme_font_size_override("font_size",17)
 		tab.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical=Control.SIZE_EXPAND_FILL
@@ -177,11 +179,17 @@ func refresh() -> void:
 	if page == "realm":
 		_realm_page()
 		return
+	if page == "clan":
+		_clan_page()
+		return
 	heading.text = item.name
 	var current: bool = selected_id == Campaign.location
 	if item.has("grain"):
 		var t: Dictionary = Campaign.realm.settlements[selected_id]
 		details.text = "%s · %s\nПровиант: %d / ед. · Запас %d\nРекруты %d · Гарнизон %d\nБлагосостояние %d/100 · Казна %d\nОтношение к вам: %d" % [item.kind,Campaign.FACTIONS[t.owner].name,Campaign.price_at(selected_id),Campaign.market[selected_id],Campaign.recruit_stock.get(selected_id,0),t.garrison,t.prosperity,t.treasury,Campaign.realm.standing[t.owner]]
+		if Campaign.owns_land(selected_id):
+			var estate: Dictionary = Campaign.clan.fiefs[selected_id]
+			details.text += "\nВаше владение · укрепления %d/3 · доход %d" % [estate.works,estate.income]
 		var threat: String = Campaign.realm.threat_at(selected_id)
 		if threat != "":
 			details.text += "\nУ стен: %s (%d бойцов)" % [Campaign.FACTIONS[threat].name,Campaign.realm.armies[threat].strength]
@@ -191,7 +199,13 @@ func refresh() -> void:
 		_button(actions,"Отправиться • %d дн." % maxi(1,ceili(Campaign.point().distance_to(item.point)*7)),func(): Campaign.travel(selected_id))
 	elif item.has("grain"):
 		var allowed: bool = Campaign.services_available()
-		var threat: String = Campaign.realm.threat_at(selected_id)
+		var threat: String = Campaign.defense_threat()
+		if Campaign.hostile_town():
+			_label(actions,"Вражеское владение. Обычные услуги закрыты.",17)
+			_button(actions,"Осада · %d защитников" % Campaign.realm.settlements[selected_id].garrison,start_siege,not Campaign.can_siege())
+			_label(actions,"Штурм доступен вассалу с 4 готовыми бойцами.",16)
+			_button(actions,"Ждать один день",func(): Campaign.wait_day())
+			return
 		if threat != "":
 			_button(actions,"Защитить поселение • %d врагов" % Campaign.realm.armies[threat].strength,start_battle)
 		if not allowed: _label(actions,"Местные торговцы и наставники отказываются обслуживать ваш отряд.",17)
@@ -202,6 +216,8 @@ func refresh() -> void:
 		_button(actions,"Отдохнуть   −12",func(): Campaign.rest(),not allowed or Campaign.gold<12)
 		_button(actions,"Передать гарнизону 10 еды",func(): Campaign.donate_supply(),not Campaign.can_donate_supply())
 		_button(actions,"Ждать один день",func(): Campaign.wait_day())
+		if Campaign.owns_land(selected_id):
+			_land_actions()
 	else:
 		_button(actions,"Вступить в бой",start_battle,Campaign.defeated.has(item.id))
 
@@ -272,6 +288,52 @@ func _realm_page() -> void:
 			_button(actions,"Посредничество   −%d" % Campaign.REALM.PEACE_COST,func(): Campaign.mediate(other),Campaign.gold<Campaign.REALM.PEACE_COST or Campaign.realm.standing[f]<10)
 			_label(actions,"Нужно отношение от +10.",16)
 
+func _land_actions() -> void:
+	var town: Dictionary=Campaign.realm.settlements[Campaign.location]
+	var estate: Dictionary=Campaign.clan.fiefs[Campaign.location]
+	var available: bool=Campaign.can_manage_land()
+	_label(actions,"Управление владением",23)
+	_button(actions,"Собрать доход +%d" % estate.income,func(): Campaign.collect_income(),not available or estate.income<=0)
+	_button(actions,"Гарнизон +2 · 36 зол. / 4 еды",func(): Campaign.reinforce_garrison(),not available or town.garrison>Campaign.REALM.MAX_GARRISON-2 or Campaign.gold<Campaign.garrison_cost() or Campaign.grain<4)
+	_button(actions,"Укрепления · %d зол. / 8 еды" % Campaign.works_cost(),func(): Campaign.improve_land(),not available or estate.works>=3 or Campaign.gold<Campaign.works_cost() or Campaign.grain<8)
+	_label(actions,"Каждый уровень усиливает оборону и хозяйство. Под осадой управление закрыто.",16)
+
+func _clan_page() -> void:
+	heading.text = Campaign.CLAN.NAME
+	var clan = Campaign.clan
+	var allegiance: String="Независим" if clan.faction=="" else Campaign.FACTIONS[clan.faction].name
+	details.text="%s · %s\nВлияние %d/100 · Слава %d\nВладений %d" % [clan.title(),allegiance,clan.influence,Campaign.renown,clan.fiefs.size()]
+	if clan.rank=="free":
+		var lord: String=Campaign.CLAN.LORDS.get(Campaign.town_owner(Campaign.location),"—")
+		_label(actions,"Местный лорд: "+lord,20)
+		_button(actions,"Поступить на службу",func(): Campaign.join_service(),not Campaign.can_join_service())
+		_label(actions,"20 славы, отношение от 0. Наёмник получает до 4 золота в день из казны.",16)
+	else:
+		_label(actions,"Сюзерен: "+Campaign.CLAN.LORDS[clan.faction],20)
+		if clan.rank=="mercenary":
+			_button(actions,"Принести вассальную клятву",func(): Campaign.pledge(),not Campaign.can_pledge())
+			_label(actions,"50 славы, 10 влияния, отношение от +5. Победы и помощь гарнизонам дают влияние.",16)
+		else:
+			_button(actions,"Просить пожалование земли",func(): Campaign.request_land(),not Campaign.can_request_land())
+			_label(actions,"25 влияния, своё поселение, без других владений. Новые земли можно взять штурмом.",16)
+			for id in clan.fiefs:
+				var target: String=id
+				var estate: Dictionary=clan.fiefs[id]
+				_label(actions,"%s · укрепления %d/3 · доход %d" % [Campaign.entry(id).name,estate.works,estate.income],18)
+				_button(actions,"К владению",func(): selected_id=target; page="town"; map.focused=target; refresh())
+			_label(actions,"Совет лордов · 20 влияния",21)
+			for id in Campaign.FACTIONS:
+				if id==clan.faction: continue
+				var other: String=id
+				var war: bool=not Campaign.realm.at_war(clan.faction,id)
+				_button(actions,("Война: " if war else "Мир: ")+Campaign.FACTIONS[id].name,func(): Campaign.council(other,war),not Campaign.can_council(other,war))
+		var at_home: bool=Campaign.town_owner(Campaign.location)==clan.faction
+		_button(actions,"Покинуть службу и вернуть земли",func(): Campaign.leave_service(),not at_home)
+		_label(actions,"Выход лишает всех владений и влияния.",16)
+	_label(actions,"Лорды Эйрвальда",22)
+	for id in Campaign.FACTIONS:
+		_label(actions,"%s · %s · отношение %d" % [Campaign.CLAN.LORDS[id],Campaign.FACTIONS[id].name,Campaign.realm.standing[id]],17)
+
 func _unit_description(unit: Dictionary) -> String:
 	if unit.at == "": return "нет владений"
 	if unit.state == "siege": return "у стен " + Campaign.entry(unit.target).name
@@ -279,13 +341,18 @@ func _unit_description(unit: Dictionary) -> String:
 	return Campaign.entry(unit.at).name
 
 func start_battle() -> void:
-	var info: Dictionary = Campaign.start_battle()
+	_open_battle(Campaign.start_battle())
+
+func start_siege() -> void:
+	_open_battle(Campaign.start_siege())
+
+func _open_battle(info: Dictionary) -> void:
 	if info.is_empty():
 		return
 	_screen()
 	# Canvas controls must not obscure the 3D viewport.
 	screen.hide()
-	battle = BATTLE.new()
+	battle = SIEGE.instantiate() if info.get("mode")=="siege" else BATTLE.new()
 	battle.setup(info)
 	battle.finished.connect(_battle_result)
 	add_child(battle)
